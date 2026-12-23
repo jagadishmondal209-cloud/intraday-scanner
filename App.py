@@ -205,38 +205,52 @@ def scan_single_stock(symbol, macro_sentiment):
         pass
     return None
 # ==========================================
-# 5. STREAMLIT APP EXECUTION (RUNS ON OPEN)
+# 5. AUTO-SCANNING ENGINE (NO BUTTON CLICK NEEDED)
 # ==========================================
-sentiment, macro = get_macro_and_news_sentiment()
+if "detected_signals" not in st.session_state:
+    st.session_state.detected_signals = []
 
-col1, col2, col3, col4 = st.columns(4)
-col1.metric("Overall Market Mood", sentiment)
-col2.metric("Brent Crude Oil", f"{macro.get('Crude_Oil', 0)}%")
-col3.metric("US 10Y Bond Yield", f"{macro.get('US_10Y_Bond', 0)}%")
-col4.metric("USD / INR", f"{macro.get('USD_INR', 0)}%")
+@st.fragment(run_every="60s")
+def auto_market_scanner():
+    now_ist = datetime.now(IST)
+    st.info(f"🔄 Auto-Scanner Active | Last Auto-Scan: {now_ist.strftime('%I:%M:%S %p IST')} (Next scan in 60 seconds)")
 
-with st.expander("📰 Latest Moneycontrol Business Headlines Checked"):
-    for h in macro.get('Headlines', []):
-        st.write(f"- {h}")
+    sentiment, macro = get_macro_and_news_sentiment()
 
-st.divider()
+    col1, col2, col3, col4 = st.columns(4)
+    col1.metric("Overall Market Mood", sentiment)
+    col2.metric("Brent Crude Oil", f"{macro.get('Crude_Oil', 0)}%")
+    col3.metric("US 10Y Bond Yield", f"{macro.get('US_10Y_Bond', 0)}%")
+    col4.metric("USD / INR", f"{macro.get('USD_INR', 0)}%")
 
-if st.button("🔄 Rescan Market Now", type="primary"):
-    st.rerun()
+    with st.expander("📰 Latest Moneycontrol Business Headlines Checked"):
+        for h in macro.get('Headlines', []):
+            st.write(f"- {h}")
 
-signals = []
-progress_bar = st.progress(0, text="Scanning high-liquidity NSE stocks...")
+    st.divider()
 
-for idx, stock in enumerate(LIQUID_STOCKS):
-    progress_bar.progress((idx + 1) / len(LIQUID_STOCKS), text=f"Analyzing {stock.replace('.NS', '')}...")
-    res = scan_single_stock(stock, sentiment)
-    if res:
-        signals.append(res)
+    progress_bar = st.progress(0, text="Auto-scanning high-liquidity NSE stocks...")
+    new_hits = []
 
-progress_bar.empty()
+    for idx, stock in enumerate(LIQUID_STOCKS):
+        progress_bar.progress((idx + 1) / len(LIQUID_STOCKS), text=f"Scanning {stock.replace('.NS', '')}...")
+        res = scan_single_stock(stock, sentiment)
+        if res:
+            res["Detected Time"] = now_ist.strftime("%I:%M %p")
+            new_hits.append(res)
 
-if signals:
-    st.success(f"🎯 {len(signals)} High-Probability Signal(s) Found!")
-    st.dataframe(pd.DataFrame(signals), use_container_width=True)
-else:
-    st.warning("⏳ এই মুহূর্তে ১০০% শর্ত পূরণ করা কোনো স্টক পাওয়া যায়নি। মার্কেট চলাকালীন কিছুক্ষণ পর 'Rescan Market Now' বাটনে ক্লিক করুন।")
+    progress_bar.empty()
+
+    # Save newly detected stocks without duplicating existing ones
+    existing_stocks = {(item["Stock"], item["Signal"]) for item in st.session_state.detected_signals}
+    for hit in new_hits:
+        if (hit["Stock"], hit["Signal"]) not in existing_stocks:
+            st.session_state.detected_signals.insert(0, hit)
+
+    if st.session_state.detected_signals:
+        st.success(f"🎯 {len(st.session_state.detected_signals)} Stock Signal(s) Detected!")
+        st.dataframe(pd.DataFrame(st.session_state.detected_signals), use_container_width=True)
+    else:
+        st.warning("⏳ অটো-স্ক্যানিং চলছে... এই মুহূর্তে ১০০% শর্ত পূরণ করা কোনো স্টক পাওয়া যায়নি। শর্ত মিললেই এখানে অটোমেটিক চলে আসবে।")
+
+auto_market_scanner()

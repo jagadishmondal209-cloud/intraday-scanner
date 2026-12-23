@@ -4,3 +4,4 @@ numpy
 yfinance
 feedparser
 pytz
+streamlit>=1.37.0

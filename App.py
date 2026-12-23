@@ -29,37 +29,45 @@ LIQUID_STOCKS = [
     "POLYCAB.NS", "DIXON.NS", "PERSISTENT.NS", "COFORGE.NS", "LTIM.NS"
 ]
 # ==========================================
-# 2. MACRO & NEWS SENTIMENT ENGINE
+# 2. MACRO & NEWS SENTIMENT ENGINE (FIXED 5D DATA)
 # ==========================================
 def get_macro_and_news_sentiment():
     macro_score = 0
-    details = {}
+    details = {'Crude_Oil': 0.0, 'US_10Y_Bond': 0.0, 'USD_INR': 0.0}
+
+    def fetch_change(ticker_symbol):
+        df = yf.download(ticker_symbol, period="5d", interval="1d", progress=False)
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = df.columns.get_level_values(0)
+        df = df.dropna(subset=['Close'])
+        if len(df) >= 2:
+            prev_close = float(df['Close'].iloc[-2])
+            curr_close = float(df['Close'].iloc[-1])
+            return round(((curr_close - prev_close) / prev_close) * 100, 2)
+        return 0.0
 
     try:
-        # Brent Crude Oil
-        crude = yf.Ticker("BZ=F").history(period="2d")
-        crude_chg = ((crude['Close'].iloc[-1] - crude['Close'].iloc[-2]) / crude['Close'].iloc[-2]) * 100
-        details['Crude_Oil'] = round(crude_chg, 2)
+        # 1. Brent Crude Oil (Sharp rise is negative for Indian market)
+        crude_chg = fetch_change("BZ=F")
+        details['Crude_Oil'] = crude_chg
         if crude_chg < -0.5: macro_score += 1
-        elif crude_chg > 1.5: macro_score -= 1
+        elif crude_chg > 1.2: macro_score -= 1
 
-        # US 10-Year Bond Yield
-        us10y = yf.Ticker("^TNX").history(period="2d")
-        us10y_chg = ((us10y['Close'].iloc[-1] - us10y['Close'].iloc[-2]) / us10y['Close'].iloc[-2]) * 100
-        details['US_10Y_Bond'] = round(us10y_chg, 2)
-        if us10y_chg < 0: macro_score += 1
-        elif us10y_chg > 1.5: macro_score -= 1
+        # 2. US 10-Year Bond Yield (Rising yields cause FII outflow)
+        us10y_chg = fetch_change("^TNX")
+        details['US_10Y_Bond'] = us10y_chg
+        if us10y_chg < -0.5: macro_score += 1
+        elif us10y_chg > 1.2: macro_score -= 1
 
-        # USD/INR
-        usdinr = yf.Ticker("INR=X").history(period="2d")
-        inr_chg = ((usdinr['Close'].iloc[-1] - usdinr['Close'].iloc[-2]) / usdinr['Close'].iloc[-2]) * 100
-        details['USD_INR'] = round(inr_chg, 2)
-        if inr_chg < 0: macro_score += 1
-        elif inr_chg > 0.3: macro_score -= 1
+        # 3. USD/INR (Rising USD/INR means Rupee falling -> bearish)
+        inr_chg = fetch_change("INR=X")
+        details['USD_INR'] = inr_chg
+        if inr_chg < -0.1: macro_score += 1
+        elif inr_chg > 0.25: macro_score -= 1
     except Exception:
-        details['Crude_Oil'], details['US_10Y_Bond'], details['USD_INR'] = 0.0, 0.0, 0.0
+        pass
 
-    # Moneycontrol Business News RSS
+    # 4. Moneycontrol Business News RSS
     news_score = 0
     positive_words = ["surge", "rally", "profit", "growth", "buy", "upgrade", "bullish", "high", "inflow"]
     negative_words = ["crash", "fall", "slump", "loss", "downgrade", "bearish", "outflow", "inflation", "war"]

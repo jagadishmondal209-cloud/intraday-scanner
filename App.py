@@ -30,7 +30,6 @@ NIFTY_50_STOCKS = [
 # 2. FAKE CHECKING ENGINE (MACRO + VIX + NIFTY + OPTION CHAIN)
 # ==========================================
 def get_global_and_nifty_filter():
-    """Analyzes Nifty 50 chart, India VIX, Crude Oil, USD/INR, and US 10Y Bond Yield."""
     metrics = {"Nifty_Chg": 0.0, "VIX_Chg": 0.0, "Crude_Chg": 0.0, "INR_Chg": 0.0, "US10Y_Chg": 0.0}
     bull_points = 0
     bear_points = 0
@@ -56,32 +55,42 @@ def get_global_and_nifty_filter():
             nifty_curr = float(nifty_df['Close'].iloc[-1])
             nifty_prev = float(nifty_df['Close'].iloc[-2])
             metrics["Nifty_Chg"] = round(((nifty_curr - nifty_prev) / nifty_prev) * 100, 2)
-            if nifty_curr > nifty_ema20: bull_points += 2
-            else: bear_points += 2
+            if nifty_curr > nifty_ema20:
+                bull_points += 2
+            else:
+                bear_points += 2
 
-        # 2. India VIX (Rising VIX signals fear/volatility -> bearish for equities)
+        # 2. India VIX
         vix_chg = get_pct_change("^INDIAVIX")
         metrics["VIX_Chg"] = vix_chg
-        if vix_chg < 0: bull_points += 1
-        elif vix_chg > 2.0: bear_points += 1
+        if vix_chg < 0:
+            bull_points += 1
+        elif vix_chg > 2.0:
+            bear_points += 1
 
         # 3. Brent Crude Oil
         crude_chg = get_pct_change("BZ=F")
         metrics["Crude_Chg"] = crude_chg
-        if crude_chg < 0: bull_points += 1
-        elif crude_chg > 1.2: bear_points += 1
+        if crude_chg < 0:
+            bull_points += 1
+        elif crude_chg > 1.2:
+            bear_points += 1
 
         # 4. USD/INR
         inr_chg = get_pct_change("INR=X")
         metrics["INR_Chg"] = inr_chg
-        if inr_chg < 0: bull_points += 1
-        elif inr_chg > 0.25: bear_points += 1
+        if inr_chg < 0:
+            bull_points += 1
+        elif inr_chg > 0.25:
+            bear_points += 1
 
         # 5. US 10-Year Bond Yield
         us10y_chg = get_pct_change("^TNX")
         metrics["US10Y_Chg"] = us10y_chg
-        if us10y_chg < 0: bull_points += 1
-        elif us10y_chg > 1.2: bear_points += 1
+        if us10y_chg < 0:
+            bull_points += 1
+        elif us10y_chg > 1.2:
+            bear_points += 1
     except Exception:
         pass
 
@@ -90,55 +99,45 @@ def get_global_and_nifty_filter():
     return allow_buy, allow_sell, metrics
 
 def check_nse_option_chain(symbol_clean, direction):
-    """Fetches live NSE Option Chain PCR (Put-Call Ratio) to filter fake breakouts."""
     try:
         headers = {
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
             "Accept-Language": "en-US,en;q=0.9",
-            "Referer": "https://nseindia.com"
+            "Referer": "https://www.nseindia.com"
         }
         session = requests.Session()
-        session.get("https://nseindia.com", headers=headers, timeout=4)
-       url = f"https://nseindia.com{symbol_clean}"
-    resp = session.get(url, headers=headers, timeout=5)
-    if resp.status_code == 200:
+        session.get("https://www.nseindia.com", headers=headers, timeout=4)
+        url = "https://nseindia.com" + symbol_clean
+        resp = session.get(url, headers=headers, timeout=5)
+        if resp.status_code == 200:
             data = resp.json()
             tot_pe_oi = data['filtered']['PE']['totOI']
             tot_ce_oi = data['filtered']['CE']['totOI']
             pcr = tot_pe_oi / tot_ce_oi if tot_ce_oi > 0 else 1.0
             if direction == "BUY":
-                return pcr >= 0.85  # Strong Put writing support
+                return pcr >= 0.85
             elif direction == "SELL":
-                return pcr <= 1.15  # Strong Call writing resistance
+                return pcr <= 1.15
     except Exception:
-        # Fallback if NSE blocks cloud IP request
+        return True
     return True
-    return True
+
 # ==========================================
 # 3. TECHNICAL INDICATORS & 3-CANDLE CROSSOVER LOGIC
 # ==========================================
 def calculate_1m_indicators(df):
-    # 200 EMA on 1-minute chart
     df['EMA_200'] = df['Close'].ewm(span=200, adjust=False).mean()
 
-    # OBV and OBV 20 EMA
     direction = np.sign(df['Close'].diff()).fillna(0)
     df['OBV'] = (direction * df['Volume']).cumsum()
     df['OBV_EMA20'] = df['OBV'].ewm(span=20, adjust=False).mean()
 
-    # Chaikin Money Flow (CMF 20)
     mf_multiplier = ((df['Close'] - df['Low']) - (df['High'] - df['Close'])) / (df['High'] - df['Low']).replace(0, np.nan)
     mf_volume = mf_multiplier.fillna(0) * df['Volume']
     df['CMF_20'] = mf_volume.rolling(20).sum() / df['Volume'].rolling(20).sum()
     return df
 
 def evaluate_stock_1m(symbol, allow_buy, allow_sell):
-    """
-    Checks 1-minute chart for:
-    - Crossover across 200 EMA within the last 1 to 3 candles
-    - OBV > 20 EMA & CMF 20 > 0 (for BUY) or opposite (for SELL)
-    - Option Chain confirmation
-    """
     try:
         df = yf.download(symbol, period="2d", interval="1m", progress=False)
         if df.empty or len(df) < 210:
@@ -152,26 +151,21 @@ def evaluate_stock_1m(symbol, allow_buy, allow_sell):
         curr_price = round(float(curr['Close']), 2)
         clean_sym = symbol.replace(".NS", "")
 
-        # Check within the next 3 candles after the 200 EMA crossover candle
         buy_cross_found = False
         sell_cross_found = False
 
-        # Look back 1 to 3 candles from current candle (-2, -3, -4 as crossover candle)
-        for offset in:
+        for offset in range(1, 4):
             prev_candle = df.iloc[-(offset + 1)]
             cross_candle = df.iloc[-offset]
 
-            # Buy Crossover: One candle closed below 200 EMA, next closed above 200 EMA
             if prev_candle['Close'] < prev_candle['EMA_200'] and cross_candle['Close'] > cross_candle['EMA_200']:
                 if curr['Close'] > curr['EMA_200']:
                     buy_cross_found = True
 
-            # Sell Crossover: One candle closed above 200 EMA, next closed below 200 EMA
             if prev_candle['Close'] > prev_candle['EMA_200'] and cross_candle['Close'] < cross_candle['EMA_200']:
                 if curr['Close'] < curr['EMA_200']:
                     sell_cross_found = True
 
-        # --- BUY SIGNAL VERIFICATION ---
         if buy_cross_found and allow_buy:
             if curr['OBV'] > curr['OBV_EMA20'] and curr['CMF_20'] > 0:
                 if check_nse_option_chain(clean_sym, "BUY"):
@@ -183,7 +177,6 @@ def evaluate_stock_1m(symbol, allow_buy, allow_sell):
                         "Change %": 0.0
                     }, curr
 
-        # --- SELL SIGNAL VERIFICATION ---
         if sell_cross_found and allow_sell:
             if curr['OBV'] < curr['OBV_EMA20'] and curr['CMF_20'] < 0:
                 if check_nse_option_chain(clean_sym, "SELL"):
@@ -198,6 +191,7 @@ def evaluate_stock_1m(symbol, allow_buy, allow_sell):
         return None, curr
     except Exception:
         return None, None
+
 # ==========================================
 # 4. ENTRY & EXIT LIST MANAGER (LIVE % & EXIT RULES)
 # ==========================================

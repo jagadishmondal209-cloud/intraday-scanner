@@ -99,9 +99,9 @@ def check_nse_option_chain(symbol_clean, direction):
         }
         session = requests.Session()
         session.get("https://nseindia.com", headers=headers, timeout=4)
-        url = f"https://nseindia.com{symbol_clean}"
-        resp = session.get(url, headers=headers, timeout=5)
-        if resp.status_code == 200:
+       url = f"https://nseindia.com{symbol_clean}"
+    resp = session.get(url, headers=headers, timeout=5)
+    if resp.status_code == 200:
             data = resp.json()
             tot_pe_oi = data['filtered']['PE']['totOI']
             tot_ce_oi = data['filtered']['CE']['totOI']
@@ -112,7 +112,7 @@ def check_nse_option_chain(symbol_clean, direction):
                 return pcr <= 1.15  # Strong Call writing resistance
     except Exception:
         # Fallback if NSE blocks cloud IP request
-        return True
+    return True
     return True
 # ==========================================
 # 3. TECHNICAL INDICATORS & 3-CANDLE CROSSOVER LOGIC

@@ -2,263 +2,334 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import yfinance as yf
-import feedparser
+import requests
 from datetime import datetime
 import pytz
 
 # ==========================================
-# 1. PAGE CONFIG & UI HEADER
+# 1. PAGE CONFIG & NIFTY 50 UNIVERSE
 # ==========================================
-st.set_page_config(page_title="AI Intraday Stock Scanner", page_icon="📈", layout="wide")
+st.set_page_config(page_title="Nifty 50 Intraday 200 EMA Scanner", page_icon="⚡", layout="wide")
 IST = pytz.timezone('Asia/Kolkata')
 
-st.title("📈 AI Intraday Institutional Stock Scanner (NSE)")
-st.caption(f"Live On-Demand Scanner | Last Checked: {datetime.now(IST).strftime('%d %b %Y, %I:%M %p IST')}")
+st.title("⚡ Nifty 50 Intraday AI Scanner (1-Min 200 EMA + Option Chain)")
 
-# High-Liquidity Nifty 500 / FnO Stock Universe
-LIQUID_STOCKS = [
-    "RELIANCE.NS", "HDFCBANK.NS", "ICICIBANK.NS", "INFY.NS", "TCS.NS",
-    "SBIN.NS", "BHARTIARTL.NS", "ITC.NS", "LT.NS", "AXISBANK.NS",
-    "KOTAKBANK.NS", "BAJFINANCE.NS", "MARUTI.NS", "SUNPHARMA.NS", "TATAMOTORS.NS",
-    "NTPC.NS", "POWERGRID.NS", "TITAN.NS", "ULTRACEMCO.NS", "ADANIENT.NS",
-    "TATASTEEL.NS", "JSWSTEEL.NS", "HINDALCO.NS", "M&M.NS", "BAJAJFINSV.NS",
-    "TECHM.NS", "WIPRO.NS", "HCLTECH.NS", "ONGC.NS", "COALINDIA.NS",
-    "BEL.NS", "HAL.NS", "TRENT.NS", "ZOMATO.NS", "DLF.NS",
-    "BANKBARODA.NS", "PNB.NS", "CANBK.NS", "INDUSINDBK.NS", "CHOLAFIN.NS",
-    "MUTHOOTFIN.NS", "SHRIRAMFIN.NS", "PFC.NS", "RECLTD.NS", "IRCTC.NS",
-    "POLYCAB.NS", "DIXON.NS", "PERSISTENT.NS", "COFORGE.NS", "LTIM.NS"
+NIFTY_50_STOCKS = [
+    "ADANIENT.NS", "ADANIPORTS.NS", "APOLLOHOSP.NS", "ASIANPAINT.NS", "AXISBANK.NS",
+    "BAJAJ-AUTO.NS", "BAJFINANCE.NS", "BAJAJFINSV.NS", "BEL.NS", "BPCL.NS",
+    "BHARTIARTL.NS", "BRITANNIA.NS", "CIPLA.NS", "COALINDIA.NS", "DRREDDY.NS",
+    "EICHERMOT.NS", "ETERNAL.NS", "GRASIM.NS", "HCLTECH.NS", "HDFCBANK.NS",
+    "HDFCLIFE.NS", "HEROMOTOCO.NS", "HINDALCO.NS", "HINDUNILVR.NS", "ICICIBANK.NS",
+    "INDUSINDBK.NS", "INFY.NS", "ITC.NS", "JIOFIN.NS", "JSWSTEEL.NS",
+    "KOTAKBANK.NS", "LT.NS", "M&M.NS", "MARUTI.NS", "NESTLEIND.NS",
+    "NTPC.NS", "ONGC.NS", "POWERGRID.NS", "RELIANCE.NS", "SBILIFE.NS",
+    "SHRIRAMFIN.NS", "SBIN.NS", "SUNPHARMA.NS", "TCS.NS", "TATACONSUM.NS",
+    "TATAMOTORS.NS", "TATASTEEL.NS", "TECHM.NS", "TITAN.NS", "TRENT.NS", "WIPRO.NS"
 ]
 # ==========================================
-# 2. MACRO & NEWS SENTIMENT ENGINE (FIXED 5D DATA)
+# 2. FAKE CHECKING ENGINE (MACRO + VIX + NIFTY + OPTION CHAIN)
 # ==========================================
-def get_macro_and_news_sentiment():
-    macro_score = 0
-    details = {'Crude_Oil': 0.0, 'US_10Y_Bond': 0.0, 'USD_INR': 0.0}
+def get_global_and_nifty_filter():
+    """Analyzes Nifty 50 chart, India VIX, Crude Oil, USD/INR, and US 10Y Bond Yield."""
+    metrics = {"Nifty_Chg": 0.0, "VIX_Chg": 0.0, "Crude_Chg": 0.0, "INR_Chg": 0.0, "US10Y_Chg": 0.0}
+    bull_points = 0
+    bear_points = 0
 
-    def fetch_change(ticker_symbol):
-        df = yf.download(ticker_symbol, period="5d", interval="1d", progress=False)
+    def get_pct_change(ticker, period="5d", interval="1d"):
+        df = yf.download(ticker, period=period, interval=interval, progress=False)
         if isinstance(df.columns, pd.MultiIndex):
             df.columns = df.columns.get_level_values(0)
         df = df.dropna(subset=['Close'])
         if len(df) >= 2:
-            prev_close = float(df['Close'].iloc[-2])
-            curr_close = float(df['Close'].iloc[-1])
-            return round(((curr_close - prev_close) / prev_close) * 100, 2)
+            prev_c = float(df['Close'].iloc[-2])
+            curr_c = float(df['Close'].iloc[-1])
+            return round(((curr_c - prev_c) / prev_c) * 100, 2)
         return 0.0
 
     try:
-        # 1. Brent Crude Oil (Sharp rise is negative for Indian market)
-        crude_chg = fetch_change("BZ=F")
-        details['Crude_Oil'] = crude_chg
-        if crude_chg < -0.5: macro_score += 1
-        elif crude_chg > 1.2: macro_score -= 1
+        # 1. Nifty 50 Index Intraday Trend
+        nifty_df = yf.download("^NSEI", period="2d", interval="5m", progress=False)
+        if isinstance(nifty_df.columns, pd.MultiIndex):
+            nifty_df.columns = nifty_df.columns.get_level_values(0)
+        if len(nifty_df) >= 10:
+            nifty_ema20 = nifty_df['Close'].ewm(span=20, adjust=False).mean().iloc[-1]
+            nifty_curr = float(nifty_df['Close'].iloc[-1])
+            nifty_prev = float(nifty_df['Close'].iloc[-2])
+            metrics["Nifty_Chg"] = round(((nifty_curr - nifty_prev) / nifty_prev) * 100, 2)
+            if nifty_curr > nifty_ema20: bull_points += 2
+            else: bear_points += 2
 
-        # 2. US 10-Year Bond Yield (Rising yields cause FII outflow)
-        us10y_chg = fetch_change("^TNX")
-        details['US_10Y_Bond'] = us10y_chg
-        if us10y_chg < -0.5: macro_score += 1
-        elif us10y_chg > 1.2: macro_score -= 1
+        # 2. India VIX (Rising VIX signals fear/volatility -> bearish for equities)
+        vix_chg = get_pct_change("^INDIAVIX")
+        metrics["VIX_Chg"] = vix_chg
+        if vix_chg < 0: bull_points += 1
+        elif vix_chg > 2.0: bear_points += 1
 
-        # 3. USD/INR (Rising USD/INR means Rupee falling -> bearish)
-        inr_chg = fetch_change("INR=X")
-        details['USD_INR'] = inr_chg
-        if inr_chg < -0.1: macro_score += 1
-        elif inr_chg > 0.25: macro_score -= 1
+        # 3. Brent Crude Oil
+        crude_chg = get_pct_change("BZ=F")
+        metrics["Crude_Chg"] = crude_chg
+        if crude_chg < 0: bull_points += 1
+        elif crude_chg > 1.2: bear_points += 1
+
+        # 4. USD/INR
+        inr_chg = get_pct_change("INR=X")
+        metrics["INR_Chg"] = inr_chg
+        if inr_chg < 0: bull_points += 1
+        elif inr_chg > 0.25: bear_points += 1
+
+        # 5. US 10-Year Bond Yield
+        us10y_chg = get_pct_change("^TNX")
+        metrics["US10Y_Chg"] = us10y_chg
+        if us10y_chg < 0: bull_points += 1
+        elif us10y_chg > 1.2: bear_points += 1
     except Exception:
         pass
 
-    # 4. Moneycontrol Business News RSS
-    news_score = 0
-    positive_words = ["surge", "rally", "profit", "growth", "buy", "upgrade", "bullish", "high", "inflow"]
-    negative_words = ["crash", "fall", "slump", "loss", "downgrade", "bearish", "outflow", "inflation", "war"]
-    headlines = []
+    allow_buy = bull_points >= bear_points
+    allow_sell = bear_points >= bull_points
+    return allow_buy, allow_sell, metrics
 
+def check_nse_option_chain(symbol_clean, direction):
+    """Fetches live NSE Option Chain PCR (Put-Call Ratio) to filter fake breakouts."""
     try:
-        feed = feedparser.parse("https://moneycontrol.com")
-        for entry in feed.entries[:12]:
-            title = entry.title
-            headlines.append(title)
-            t_low = title.lower()
-            if any(w in t_low for w in positive_words): news_score += 1
-            if any(w in t_low for w in negative_words): news_score -= 1
+        headers = {
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Referer": "https://nseindia.com"
+        }
+        session = requests.Session()
+        session.get("https://nseindia.com", headers=headers, timeout=4)
+        url = f"https://nseindia.com{symbol_clean}"
+        resp = session.get(url, headers=headers, timeout=5)
+        if resp.status_code == 200:
+            data = resp.json()
+            tot_pe_oi = data['filtered']['PE']['totOI']
+            tot_ce_oi = data['filtered']['CE']['totOI']
+            pcr = tot_pe_oi / tot_ce_oi if tot_ce_oi > 0 else 1.0
+            if direction == "BUY":
+                return pcr >= 0.85  # Strong Put writing support
+            elif direction == "SELL":
+                return pcr <= 1.15  # Strong Call writing resistance
     except Exception:
-        pass
+        # Fallback if NSE blocks cloud IP request
+        return True
+    return True
+# ==========================================
+# 3. TECHNICAL INDICATORS & 3-CANDLE CROSSOVER LOGIC
+# ==========================================
+def calculate_1m_indicators(df):
+    # 200 EMA on 1-minute chart
+    df['EMA_200'] = df['Close'].ewm(span=200, adjust=False).mean()
 
-    details['News_Score'] = news_score
-    details['Headlines'] = headlines[:5]
-    sentiment = "BULLISH" if (macro_score + news_score) >= 0 else "BEARISH"
-    return sentiment, details
-# ==========================================
-# 3. TECHNICAL INDICATORS & PATTERNS
-# ==========================================
-def calculate_indicators(df):
+    # OBV and OBV 20 EMA
     direction = np.sign(df['Close'].diff()).fillna(0)
     df['OBV'] = (direction * df['Volume']).cumsum()
     df['OBV_EMA20'] = df['OBV'].ewm(span=20, adjust=False).mean()
 
+    # Chaikin Money Flow (CMF 20)
     mf_multiplier = ((df['Close'] - df['Low']) - (df['High'] - df['Close'])) / (df['High'] - df['Low']).replace(0, np.nan)
     mf_volume = mf_multiplier.fillna(0) * df['Volume']
     df['CMF_20'] = mf_volume.rolling(20).sum() / df['Volume'].rolling(20).sum()
     return df
 
-def detect_w_pattern(df_1m):
-    recent = df_1m.tail(20)
-    lows = recent['Low'].values
-    closes = recent['Close'].values
-    if len(lows) < 15:
-        return False
-    first_bottom = np.min(lows[:8])
-    middle_peak = np.max(recent['High'].values[5:14])
-    second_bottom = np.min(lows[10:18])
-    return abs(second_bottom - first_bottom) / first_bottom <= 0.003 and closes[-1] > middle_peak
-
-def detect_m_pattern(df_1m):
-    recent = df_1m.tail(20)
-    highs = recent['High'].values
-    closes = recent['Close'].values
-    if len(highs) < 15:
-        return False
-    first_top = np.max(highs[:8])
-    middle_valley = np.min(recent['Low'].values[5:14])
-    second_top = np.max(highs[10:18])
-    return abs(second_top - first_top) / first_top <= 0.003 and closes[-1] < middle_valley
-# ==========================================
-# 4. ON-DEMAND STOCK SCANNER FUNCTION
-# ==========================================
-def scan_single_stock(symbol, macro_sentiment):
+def evaluate_stock_1m(symbol, allow_buy, allow_sell):
+    """
+    Checks 1-minute chart for:
+    - Crossover across 200 EMA within the last 1 to 3 candles
+    - OBV > 20 EMA & CMF 20 > 0 (for BUY) or opposite (for SELL)
+    - Option Chain confirmation
+    """
     try:
-        df_daily = yf.download(symbol, period="60d", interval="1d", progress=False)
-        if df_daily.empty or len(df_daily) < 20:
-            return None
+        df = yf.download(symbol, period="2d", interval="1m", progress=False)
+        if df.empty or len(df) < 210:
+            return None, None
 
-        if isinstance(df_daily.columns, pd.MultiIndex):
-            df_daily.columns = df_daily.columns.get_level_values(0)
+        if isinstance(df.columns, pd.MultiIndex):
+            df.columns = df.columns.get_level_values(0)
 
-        # Liquidity Check: Average daily turnover > 50 Cr INR
-        avg_turnover = (df_daily['Close'].tail(10) * df_daily['Volume'].tail(10)).mean()
-        if avg_turnover < 50_00_00_000:
-            return None
+        df = calculate_1m_indicators(df)
+        curr = df.iloc[-1]
+        curr_price = round(float(curr['Close']), 2)
+        clean_sym = symbol.replace(".NS", "")
 
-        df_daily = calculate_indicators(df_daily)
-        consolidation_window = df_daily.iloc[-16:-2]
-        cons_high = consolidation_window['High'].max()
-        cons_low = consolidation_window['Low'].min()
-        cons_range_pct = ((cons_high - cons_low) / cons_low) * 100
+        # Check within the next 3 candles after the 200 EMA crossover candle
+        buy_cross_found = False
+        sell_cross_found = False
 
-        yesterday = df_daily.iloc[-2]
-        avg_vol_14d = consolidation_window['Volume'].mean()
-        obv_diff_pct = abs(yesterday['OBV'] - yesterday['OBV_EMA20']) / abs(yesterday['OBV_EMA20']) * 100
+        # Look back 1 to 3 candles from current candle (-2, -3, -4 as crossover candle)
+        for offset in:
+            prev_candle = df.iloc[-(offset + 1)]
+            cross_candle = df.iloc[-offset]
 
-        daily_buy = (
-            cons_range_pct <= 8.0 and yesterday['Close'] > cons_high and
-            yesterday['Volume'] > (avg_vol_14d * 1.8) and yesterday['OBV'] > yesterday['OBV_EMA20'] and
-            obv_diff_pct <= 2.5 and yesterday['CMF_20'] > 0
-        )
-        daily_sell = (
-            cons_range_pct <= 8.0 and yesterday['Close'] < cons_low and
-            yesterday['Volume'] > (avg_vol_14d * 1.8) and yesterday['OBV'] < yesterday['OBV_EMA20'] and
-            obv_diff_pct <= 2.5 and yesterday['CMF_20'] < 0
-        )
+            # Buy Crossover: One candle closed below 200 EMA, next closed above 200 EMA
+            if prev_candle['Close'] < prev_candle['EMA_200'] and cross_candle['Close'] > cross_candle['EMA_200']:
+                if curr['Close'] > curr['EMA_200']:
+                    buy_cross_found = True
 
-        if not (daily_buy or daily_sell):
-            return None
+            # Sell Crossover: One candle closed above 200 EMA, next closed below 200 EMA
+            if prev_candle['Close'] > prev_candle['EMA_200'] and cross_candle['Close'] < cross_candle['EMA_200']:
+                if curr['Close'] < curr['EMA_200']:
+                    sell_cross_found = True
 
-        df_5m = yf.download(symbol, period="5d", interval="5m", progress=False)
-        df_1m = yf.download(symbol, period="1d", interval="1m", progress=False)
+        # --- BUY SIGNAL VERIFICATION ---
+        if buy_cross_found and allow_buy:
+            if curr['OBV'] > curr['OBV_EMA20'] and curr['CMF_20'] > 0:
+                if check_nse_option_chain(clean_sym, "BUY"):
+                    return {
+                        "Stock": clean_sym,
+                        "Signal": "BUY",
+                        "Signal Price": curr_price,
+                        "Current Price": curr_price,
+                        "Change %": 0.0
+                    }, curr
 
-        if df_5m.empty or df_1m.empty:
-            return None
+        # --- SELL SIGNAL VERIFICATION ---
+        if sell_cross_found and allow_sell:
+            if curr['OBV'] < curr['OBV_EMA20'] and curr['CMF_20'] < 0:
+                if check_nse_option_chain(clean_sym, "SELL"):
+                    return {
+                        "Stock": clean_sym,
+                        "Signal": "SELL",
+                        "Signal Price": curr_price,
+                        "Current Price": curr_price,
+                        "Change %": 0.0
+                    }, curr
 
-        for df in [df_5m, df_1m]:
-            if isinstance(df.columns, pd.MultiIndex):
-                df.columns = df.columns.get_level_values(0)
-
-        df_5m = calculate_indicators(df_5m)
-        df_1m = calculate_indicators(df_1m)
-
-        cons_5m = df_5m.iloc[-12:-1]
-        high_5m = cons_5m['High'].max()
-        low_5m = cons_5m['Low'].min()
-        curr_5m = df_5m.iloc[-1]
-        avg_vol_5m = cons_5m['Volume'].mean()
-        curr_1m = df_1m.iloc[-1]
-
-        # BUY SIGNAL CHECK
-        if daily_buy and macro_sentiment == "BULLISH":
-            if (curr_5m['Close'] > high_5m and curr_5m['Volume'] > (avg_vol_5m * 2.0) and
-                curr_5m['Close'] > curr_5m['Open'] and
-                (curr_5m['High'] - curr_5m['Close']) < (curr_5m['Close'] - curr_5m['Open']) * 0.5 and
-                curr_5m['OBV'] > curr_5m['OBV_EMA20'] and curr_1m['OBV'] > curr_1m['OBV_EMA20'] and
-                detect_w_pattern(df_1m)):
-                
-                entry = round(float(curr_1m['Close']), 2)
-                sl = round(float(low_5m * 0.999), 2)
-                target = round(entry + ((entry - sl) * 2.0), 2)
-                return {"Stock": symbol.replace(".NS", ""), "Signal": "BUY", "Entry": entry, "Stop Loss": sl, "Target": target}
-
-        # SELL SIGNAL CHECK
-        if daily_sell and macro_sentiment == "BEARISH":
-            if (curr_5m['Close'] < low_5m and curr_5m['Volume'] > (avg_vol_5m * 2.0) and
-                curr_5m['Close'] < curr_5m['Open'] and
-                (curr_5m['Close'] - curr_5m['Low']) < (curr_5m['Open'] - curr_5m['Close']) * 0.5 and
-                curr_5m['OBV'] < curr_5m['OBV_EMA20'] and curr_1m['OBV'] < curr_1m['OBV_EMA20'] and
-                detect_m_pattern(df_1m)):
-                
-                entry = round(float(curr_1m['Close']), 2)
-                sl = round(float(high_5m * 1.001), 2)
-                target = round(entry - ((sl - entry) * 2.0), 2)
-                return {"Stock": symbol.replace(".NS", ""), "Signal": "SELL", "Entry": entry, "Stop Loss": sl, "Target": target}
-
+        return None, curr
     except Exception:
-        pass
-    return None
+        return None, None
 # ==========================================
-# 5. AUTO-SCANNING ENGINE (NO BUTTON CLICK NEEDED)
+# 4. ENTRY & EXIT LIST MANAGER (LIVE % & EXIT RULES)
 # ==========================================
-if "detected_signals" not in st.session_state:
-    st.session_state.detected_signals = []
+def update_entry_and_exit_lists(latest_candles_map, now_ist):
+    """
+    - Updates live % gain/loss every 1 minute for all stocks in Entry list.
+    - Moves/Logs stocks into Exit list if price crosses opposite to 200 EMA AND OBV or CMF goes opposite.
+    """
+    updated_entries = []
+
+    for item in st.session_state.entry_list:
+        sym = item["Stock"]
+        sig_type = item["Signal"]
+        entry_price = item["Signal Price"]
+
+        if sym in latest_candles_map and latest_candles_map[sym] is not None:
+            curr = latest_candles_map[sym]
+            curr_price = round(float(curr['Close']), 2)
+            item["Current Price"] = curr_price
+
+            # Calculate % gain/loss based on BUY or SELL
+            if sig_type == "BUY":
+                pct_chg = round(((curr_price - entry_price) / entry_price) * 100, 2)
+            else:
+                pct_chg = round(((entry_price - curr_price) / entry_price) * 100, 2)
+
+            item["Change %"] = pct_chg
+
+            # Check EXIT Conditions:
+            # 200 EMA opposite AND (OBV opposite OR CMF opposite)
+            if sig_type == "BUY":
+                ema_opp = curr['Close'] < curr['EMA_200']
+                ind_opp = (curr['OBV'] < curr['OBV_EMA20']) or (curr['CMF_20'] < 0)
+            else:
+                ema_opp = curr['Close'] > curr['EMA_200']
+                ind_opp = (curr['OBV'] > curr['OBV_EMA20']) or (curr['CMF_20'] > 0)
+
+            already_exited = any(ex["Stock"] == sym and ex["Signal"] == sig_type for ex in st.session_state.exit_list)
+            if ema_opp and ind_opp and not already_exited:
+                st.session_state.exit_list.insert(0, {
+                    "Stock": sym,
+                    "Original Signal": sig_type,
+                    "Entry Price": entry_price,
+                    "Exit Price": curr_price,
+                    "Final Return %": pct_chg,
+                    "Exit Time": now_ist.strftime("%I:%M:%S %p")
+                })
+
+        updated_entries.append(item)
+    st.session_state.entry_list = updated_entries
+# ==========================================
+# 5A. AUTO-SCANNER INITIALIZATION & FILTER DISPLAY
+# ==========================================
+if "entry_list" not in st.session_state:
+    st.session_state.entry_list = []
+if "exit_list" not in st.session_state:
+    st.session_state.exit_list = []
+if "last_date" not in st.session_state:
+    st.session_state.last_date = datetime.now(IST).strftime("%Y-%m-%d")
 
 @st.fragment(run_every="60s")
-def auto_market_scanner():
+def run_nifty50_scanner():
     now_ist = datetime.now(IST)
-    st.info(f"🔄 Auto-Scanner Active | Last Auto-Scan: {now_ist.strftime('%I:%M:%S %p IST')} (Next scan in 60 seconds)")
+    today_str = now_ist.strftime("%Y-%m-%d")
 
-    sentiment, macro = get_macro_and_news_sentiment()
+    # Reset lists automatically on a new trading day
+    if st.session_state.last_date != today_str:
+        st.session_state.entry_list = []
+        st.session_state.exit_list = []
+        st.session_state.last_date = today_str
 
-    col1, col2, col3, col4 = st.columns(4)
-    col1.metric("Overall Market Mood", sentiment)
-    col2.metric("Brent Crude Oil", f"{macro.get('Crude_Oil', 0)}%")
-    col3.metric("US 10Y Bond Yield", f"{macro.get('US_10Y_Bond', 0)}%")
-    col4.metric("USD / INR", f"{macro.get('USD_INR', 0)}%")
+    # Check if current time is between 9:15 AM and 3:30 PM IST
+    current_minutes = now_ist.hour * 60 + now_ist.minute
+    market_open = (9 * 60 + 15) <= current_minutes <= (15 * 60 + 30)
 
-    with st.expander("📰 Latest Moneycontrol Business Headlines Checked"):
-        for h in macro.get('Headlines', []):
-            st.write(f"- {h}")
+    allow_buy, allow_sell, macro = get_global_and_nifty_filter()
+
+    # Display Fake-Filter Status Bar
+    c1, c2, c3, c4, c5 = st.columns(5)
+    c1.metric("Nifty 50", f"{macro['Nifty_Chg']}%")
+    c2.metric("India VIX", f"{macro['VIX_Chg']}%")
+    c3.metric("Crude Oil", f"{macro['Crude_Chg']}%")
+    c4.metric("USD / INR", f"{macro['INR_Chg']}%")
+    c5.metric("US 10Y Bond", f"{macro['US10Y_Chg']}%")
+
+    st.caption(f"🕒 Time: {now_ist.strftime('%I:%M:%S %p IST')} | Buy Filter: {'✅ ON' if allow_buy else '🚫 BLOCKED'} | Sell Filter: {'✅ ON' if allow_sell else '🚫 BLOCKED'}")
+    st.divider()
+
+    if not market_open:
+        st.warning("⏰ মার্কেট এখন বন্ধ (সময়: সকাল ৯:১৫ AM থেকে দুপুর ৩:৩০ PM)। মার্কেট খোলা থাকাকালীন অটো-স্ক্যানিং এবং Entry/Exit লিস্ট আপডেট হবে।")
+        return
+# ==========================================
+# 5B. NIFTY 50 SCANNING LOOP & ENTRY/EXIT TABLES
+# ==========================================
+    progress = st.progress(0, text="Scanning Nifty 50 (1-Min Chart + Option Chain)...")
+    latest_candles = {}
+
+    for idx, symbol in enumerate(NIFTY_50_STOCKS):
+        clean_sym = symbol.replace(".NS", "")
+        progress.progress((idx + 1) / len(NIFTY_50_STOCKS), text=f"Checking {clean_sym}...")
+        signal_data, latest_row = evaluate_stock_1m(symbol, allow_buy, allow_sell)
+        latest_candles[clean_sym] = latest_row
+
+        if signal_data:
+            exists = any(x["Stock"] == clean_sym and x["Signal"] == signal_data["Signal"] for x in st.session_state.entry_list)
+            if not exists:
+                signal_data["Signal Time"] = now_ist.strftime("%I:%M:%S %p")
+                st.session_state.entry_list.insert(0, signal_data)
+
+    progress.empty()
+
+    # Update % change for all Entry stocks & check Exit conditions
+    update_entry_and_exit_lists(latest_candles, now_ist)
+
+    # Display ENTRY List
+    st.subheader("🟢 ENTRY LIST (Live 9:15 AM – 3:30 PM)")
+    if st.session_state.entry_list:
+        df_entry = pd.DataFrame(st.session_state.entry_list)[
+            ["Stock", "Signal", "Signal Time", "Signal Price", "Current Price", "Change %"]
+        ]
+        st.dataframe(df_entry, use_container_width=True)
+    else:
+        st.info("Scanning Nifty 50 every 1 minute... Waiting for 200 EMA crossover + 3-candle confirmation.")
 
     st.divider()
 
-    progress_bar = st.progress(0, text="Auto-scanning high-liquidity NSE stocks...")
-    new_hits = []
-
-    for idx, stock in enumerate(LIQUID_STOCKS):
-        progress_bar.progress((idx + 1) / len(LIQUID_STOCKS), text=f"Scanning {stock.replace('.NS', '')}...")
-        res = scan_single_stock(stock, sentiment)
-        if res:
-            res["Detected Time"] = now_ist.strftime("%I:%M %p")
-            new_hits.append(res)
-
-    progress_bar.empty()
-
-    # Save newly detected stocks without duplicating existing ones
-    existing_stocks = {(item["Stock"], item["Signal"]) for item in st.session_state.detected_signals}
-    for hit in new_hits:
-        if (hit["Stock"], hit["Signal"]) not in existing_stocks:
-            st.session_state.detected_signals.insert(0, hit)
-
-    if st.session_state.detected_signals:
-        st.success(f"🎯 {len(st.session_state.detected_signals)} Stock Signal(s) Detected!")
-        st.dataframe(pd.DataFrame(st.session_state.detected_signals), use_container_width=True)
+    # Display EXIT List
+    st.subheader("🔴 EXIT LIST (200 EMA + OBV/CMF Reversal)")
+    if st.session_state.exit_list:
+        df_exit = pd.DataFrame(st.session_state.exit_list)
+        st.dataframe(df_exit, use_container_width=True)
     else:
-        st.warning("⏳ অটো-স্ক্যানিং চলছে... এই মুহূর্তে ১০০% শর্ত পূরণ করা কোনো স্টক পাওয়া যায়নি। শর্ত মিললেই এখানে অটোমেটিক চলে আসবে।")
+        st.info("No stocks have triggered the Exit condition yet.")
 
-auto_market_scanner()
+run_nifty50_scanner()

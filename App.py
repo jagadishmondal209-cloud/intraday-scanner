@@ -69,7 +69,7 @@ def get_global_and_nifty_filter():
             bear_points += 1
 
         # 3. Brent Crude Oil
-        crude_chg = get_pct_change("BZ=F")
+        crude_chg = get_pct_change("CL=F")
         metrics["Crude_Chg"] = crude_chg
         if crude_chg < 0:
             bull_points += 1

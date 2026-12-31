@@ -229,7 +229,7 @@ def update_entry_and_exit_lists(latest_candles_map, now_ist):
                 ema_opp = curr['Close'] > curr['EMA_200']
                 ind_opp = (curr['OBV'] > curr['OBV_EMA20']) or (curr['CMF_20'] > 0)
 
-           already_exited = any(ex["Stock"] == sym and ex["Original Signal"] == sig_type for ex in st.session_state.exit_list)
+        already_exited = any(ex["Stock"] == sym and ex["Original Signal"] == sig_type for ex in st.session_state.exit_list)
         if ema_opp and ind_opp and not already_exited:
                 st.session_state.exit_list.insert(0, {
                     "Stock": sym,

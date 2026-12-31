@@ -123,9 +123,10 @@ def check_nse_option_chain(symbol_clean, direction):
     return True
 
 # ==========================================
-# 3. TECHNICAL INDICATORS & 3-CANDLE CROSSOVER LOGIC
+# 3. FAST BATCH 1-MIN SCANNER (EXACT CLOSED CANDLE)
 # ==========================================
 def calculate_1m_indicators(df):
+    df = df.copy()
     df['EMA_200'] = df['Close'].ewm(span=200, adjust=False).mean()
 
     direction = np.sign(df['Close'].diff()).fillna(0)
@@ -137,60 +138,75 @@ def calculate_1m_indicators(df):
     df['CMF_20'] = mf_volume.rolling(20).sum() / df['Volume'].rolling(20).sum()
     return df
 
-def evaluate_stock_1m(symbol, allow_buy, allow_sell):
+def scan_all_nifty50_batch(symbols, allow_buy, allow_sell):
+    """Downloads all 50 stocks together in ~3 seconds and checks the just-closed 1m candle."""
+    new_signals = []
+    latest_candles = {}
+
     try:
-        df = yf.download(symbol, period="2d", interval="1m", progress=False)
-        if df.empty or len(df) < 210:
-            return None, None
-
-        if isinstance(df.columns, pd.MultiIndex):
-            df.columns = df.columns.get_level_values(0)
-
-        df = calculate_1m_indicators(df)
-        curr = df.iloc[-1]
-        curr_price = round(float(curr['Close']), 2)
-        clean_sym = symbol.replace(".NS", "")
-
-        buy_cross_found = False
-        sell_cross_found = False
-
-        for offset in range(1, 4):
-            prev_candle = df.iloc[-(offset + 1)]
-            cross_candle = df.iloc[-offset]
-
-            if prev_candle['Close'] < prev_candle['EMA_200'] and cross_candle['Close'] > cross_candle['EMA_200']:
-                if curr['Close'] > curr['EMA_200']:
-                    buy_cross_found = True
-
-            if prev_candle['Close'] > prev_candle['EMA_200'] and cross_candle['Close'] < cross_candle['EMA_200']:
-                if curr['Close'] < curr['EMA_200']:
-                    sell_cross_found = True
-
-        if buy_cross_found and allow_buy:
-            if curr['OBV'] > curr['OBV_EMA20'] and curr['CMF_20'] > 0:
-                if check_nse_option_chain(clean_sym, "BUY"):
-                    return {
-                        "Stock": clean_sym,
-                        "Signal": "BUY",
-                        "Signal Price": curr_price,
-                        "Current Price": curr_price,
-                        "Change %": 0.0
-                    }, curr
-
-        if sell_cross_found and allow_sell:
-            if curr['OBV'] < curr['OBV_EMA20'] and curr['CMF_20'] < 0:
-                if check_nse_option_chain(clean_sym, "SELL"):
-                    return {
-                        "Stock": clean_sym,
-                        "Signal": "SELL",
-                        "Signal Price": curr_price,
-                        "Current Price": curr_price,
-                        "Change %": 0.0
-                    }, curr
-
-        return None, curr
+        raw_data = yf.download(symbols, period="2d", interval="1m", group_by="ticker", progress=False, threads=True)
     except Exception:
-        return None, None
+        return new_signals, latest_candles
+
+    for symbol in symbols:
+        clean_sym = symbol.replace(".NS", "")
+        try:
+            df = raw_data[symbol].dropna(subset=['Close'])
+            if len(df) < 205:
+                continue
+
+            df = calculate_1m_indicators(df)
+
+            # Use just-closed candle (-2) for signal accuracy, and live tick (-1) for current price
+            live_tick = df.iloc[-1]
+            closed_curr = df.iloc[-2]   # Just closed 1m candle (e.g., 9:30 candle at 9:30:05)
+            closed_prev = df.iloc[-3]   # Previous 1m candle (e.g., 9:29 candle)
+
+            latest_candles[clean_sym] = live_tick
+            sig_price = round(float(closed_curr['Close']), 2)
+            curr_price = round(float(live_tick['Close']), 2)
+
+            # Convert candle timestamp to IST
+            candle_ts = closed_curr.name
+            if candle_ts.tzinfo is None:
+                candle_ts = candle_ts.tz_localize('UTC').tz_convert(IST)
+            else:
+                candle_ts = candle_ts.tz_convert(IST)
+            candle_time_str = candle_ts.strftime("%I:%M %p")
+
+            # BUY Condition: Prev candle closed BELOW 200 EMA, just-closed candle closed ABOVE 200 EMA
+            buy_cross = (closed_prev['Close'] < closed_prev['EMA_200']) and (closed_curr['Close'] > closed_curr['EMA_200'])
+            if buy_cross and allow_buy:
+                if closed_curr['OBV'] > closed_curr['OBV_EMA20'] and closed_curr['CMF_20'] > 0:
+                    if check_nse_option_chain(clean_sym, "BUY"):
+                        new_signals.append({
+                            "Stock": clean_sym,
+                            "Signal": "BUY",
+                            "Signal Time": candle_time_str,
+                            "Signal Price": sig_price,
+                            "Current Price": curr_price,
+                            "Change %": round(((curr_price - sig_price) / sig_price) * 100, 2)
+                        })
+
+            # SELL Condition: Prev candle closed ABOVE 200 EMA, just-closed candle closed BELOW 200 EMA
+            sell_cross = (closed_prev['Close'] > closed_prev['EMA_200']) and (closed_curr['Close'] < closed_curr['EMA_200'])
+            if sell_cross and allow_sell:
+                if closed_curr['OBV'] < closed_curr['OBV_EMA20'] and closed_curr['CMF_20'] < 0:
+                    if check_nse_option_chain(clean_sym, "SELL"):
+                        new_signals.append({
+                            "Stock": clean_sym,
+                            "Signal": "SELL",
+                            "Signal Time": candle_time_str,
+                            "Signal Price": sig_price,
+                            "Current Price": curr_price,
+                            "Change %": round(((sig_price - curr_price) / sig_price) * 100, 2)
+                        })
+
+        except Exception:
+            continue
+
+    return new_signals, latest_candles
+
 
 # ==========================================
 # 4. ENTRY & EXIT LIST MANAGER (LIVE % & EXIT RULES)

@@ -300,24 +300,20 @@ def run_nifty50_scanner():
         st.warning("⏰ মার্কেট এখন বন্ধ (সময়: সকাল ৯:১৫ AM থেকে দুপুর ৩:৩০ PM)। মার্কেট খোলা থাকাকালীন অটো-স্ক্যানিং এবং Entry/Exit লিস্ট আপডেট হবে।")
         return
 # ==========================================
-# 5B. NIFTY 50 SCANNING LOOP & ENTRY/EXIT TABLES
+# 5B. FAST BATCH SCANNING LOOP & ENTRY/EXIT TABLES
 # ==========================================
-    progress = st.progress(0, text="Scanning Nifty 50 (1-Min Chart + Option Chain)...")
-    latest_candles = {}
+    with st.spinner("⚡ Scanning all Nifty 50 stocks in 3 seconds..."):
+        detected_now, latest_candles = scan_all_nifty50_batch(NIFTY_50_STOCKS, allow_buy, allow_sell)
 
-    for idx, symbol in enumerate(NIFTY_50_STOCKS):
-        clean_sym = symbol.replace(".NS", "")
-        progress.progress((idx + 1) / len(NIFTY_50_STOCKS), text=f"Checking {clean_sym}...")
-        signal_data, latest_row = evaluate_stock_1m(symbol, allow_buy, allow_sell)
-        latest_candles[clean_sym] = latest_row
-
-        if signal_data:
-            exists = any(x["Stock"] == clean_sym and x["Signal"] == signal_data["Signal"] for x in st.session_state.entry_list)
-            if not exists:
-                signal_data["Signal Time"] = now_ist.strftime("%I:%M:%S %p")
-                st.session_state.entry_list.insert(0, signal_data)
-
-    progress.empty()
+    for signal_data in detected_now:
+        exists = any(
+            x["Stock"] == signal_data["Stock"] and
+            x["Signal"] == signal_data["Signal"] and
+            x["Signal Time"] == signal_data["Signal Time"]
+            for x in st.session_state.entry_list
+        )
+        if not exists:
+            st.session_state.entry_list.insert(0, signal_data)
 
     # Update % change for all Entry stocks & check Exit conditions
     update_entry_and_exit_lists(latest_candles, now_ist)
@@ -330,7 +326,7 @@ def run_nifty50_scanner():
         ]
         st.dataframe(df_entry, use_container_width=True)
     else:
-        st.info("Scanning Nifty 50 every 1 minute... Waiting for 200 EMA crossover + 3-candle confirmation.")
+        st.info("Scanning Nifty 50 every 15 seconds... Waiting for exact 200 EMA crossover on closed 1m candle.")
 
     st.divider()
 

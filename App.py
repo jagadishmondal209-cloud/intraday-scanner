@@ -224,10 +224,6 @@ def check_1m_retest_entry(df_1m, direction, breakout_level):
 # 6. AUTO HIGH-MOVEMENT FILTER + FAST BATCH SCANNER
 # ==========================================
 def is_high_movement_stock(df_5m):
-    """
-    Automatically filters out slow/sideways stocks.
-    Requires today's intraday High-Low range >= 1.0% and active volume.
-    """
     today_date = df_5m.index[-1].date()
     today_df = df_5m[df_5m.index.date == today_date]
     if len(today_df) < 3:
@@ -240,23 +236,22 @@ def is_high_movement_stock(df_5m):
 
     day_range_pct = round(((day_high - day_low) / day_low) * 100, 2)
 
-    # Check if recent 5m volume is active compared to average
     recent_vol = float(today_df['Volume'].tail(3).mean())
     avg_vol = float(df_5m['Volume'].tail(50).mean())
     vol_active = recent_vol >= (avg_vol * 0.9)
 
-    # Only allow stocks moving >= 1.0% today with active volume
     return (day_range_pct >= 1.0 and vol_active), day_range_pct
 
 def scan_all_nifty50_batch(symbols, allow_buy, allow_sell):
     new_signals = []
     latest_candles = {}
+    active_watchlist = []
 
     try:
         raw_5m = yf.download(symbols, period="5d", interval="5m", group_by="ticker", progress=False, threads=True)
         raw_1m = yf.download(symbols, period="2d", interval="1m", group_by="ticker", progress=False, threads=True)
     except Exception:
-        return new_signals, latest_candles
+        return new_signals, latest_candles, active_watchlist
 
     for symbol in symbols:
         clean_sym = symbol.replace(".NS", "")
@@ -274,6 +269,13 @@ def scan_all_nifty50_batch(symbols, allow_buy, allow_sell):
             high_move, day_range_pct = is_high_movement_stock(df_5m)
             if not high_move:
                 continue
+
+            # Save to active watchlist so user can see which stocks are being scanned
+            active_watchlist.append({
+                "Stock": clean_sym,
+                "Current Price": round(float(live_tick['Close']), 2),
+                "Day Move %": day_range_pct
+            })
 
             # Step 1: 5-Minute Breakout & Fake Trap Check
             direction, breakout_level = check_5m_setup(df_5m, allow_buy, allow_sell)
@@ -308,7 +310,9 @@ def scan_all_nifty50_batch(symbols, allow_buy, allow_sell):
         except Exception:
             continue
 
-    return new_signals, latest_candles
+    # Sort active watchlist by highest Day Move % first
+    active_watchlist = sorted(active_watchlist, key=lambda x: x["Day Move %"], reverse=True)
+    return new_signals, latest_candles, active_watchlist
 # ==========================================
 # 7. ENTRY & EXIT LIST MANAGER
 # ==========================================
@@ -374,6 +378,7 @@ def run_nifty50_scanner():
 
     current_minutes = now_ist.hour * 60 + now_ist.minute
     market_open = (9 * 60 + 25) <= current_minutes <= (14 * 60 + 30)
+
     allow_buy, allow_sell, macro = get_global_and_nifty_filter()
 
     c1, c2, c3, c4, c5 = st.columns(5)
@@ -390,8 +395,8 @@ def run_nifty50_scanner():
         st.warning("⏰ স্ক্যানিং সময় এখন বন্ধ (সময়: সকাল ৯:২৫ AM থেকে দুপুর ২:৩০ PM)। নির্ধারিত সময়ে প্রতি ১৫ সেকেন্ডে অটো-স্ক্যানিং এবং Entry/Exit লিস্ট আপডেট হবে।")
         return
 
-    with st.spinner("⚡ Scanning Nifty 50 (5m Breakout + 1m EMA 9 Retest)..."):
-        detected_now, latest_candles = scan_all_nifty50_batch(NIFTY_50_STOCKS, allow_buy, allow_sell)
+    with st.spinner("⚡ Scanning Nifty 50 (High-Movement Filter + 5m Breakout + 1m Retest)..."):
+        detected_now, latest_candles, active_watchlist = scan_all_nifty50_batch(NIFTY_50_STOCKS, allow_buy, allow_sell)
 
     for signal_data in detected_now:
         exists = any(
@@ -405,17 +410,28 @@ def run_nifty50_scanner():
 
     update_entry_and_exit_lists(latest_candles, now_ist)
 
-    st.subheader("🟢 ENTRY LIST (5m Signal + 1m EMA 9 Retest Confirmed)")
-    if st.session_state.entry_list:
-        df_entry = pd.DataFrame(st.session_state.entry_list)[
-            ["Stock", "Signal", "5m Level", "Signal Time", "Signal Price", "Current Price", "Change %"]
-        ]
-        st.dataframe(df_entry, use_container_width=True)
-    else:
-        st.info("Scanning every 15s... Waiting for 5m solid breakout (1.5x+ vol) + 1m EMA 9 pullback entry.")
+    # Display Active High-Movement Stocks Currently Being Scanned
+    with st.expander(f"🔍 Active High-Movement Stocks Under Scan ({len(active_watchlist)} Stocks)", expanded=True):
+        if active_watchlist:
+            st.dataframe(pd.DataFrame(active_watchlist), use_container_width=True, height=200)
+        else:
+            st.info("No Nifty 50 stock has crossed the 1.0% intraday movement threshold yet.")
 
     st.divider()
 
+    # Display ENTRY List
+    st.subheader("🟢 ENTRY LIST (5m Signal + 1m EMA 9 Retest Confirmed)")
+    if st.session_state.entry_list:
+        df_entry = pd.DataFrame(st.session_state.entry_list)[
+            ["Stock", "Signal", "Day Move %", "5m Level", "Signal Time", "Signal Price", "Current Price", "Change %"]
+        ]
+        st.dataframe(df_entry, use_container_width=True)
+    else:
+        st.info("Scanning active stocks every 15s... Waiting for 5m solid breakout + 1m EMA 9 pullback entry.")
+
+    st.divider()
+
+    # Display EXIT List
     st.subheader("🔴 EXIT LIST (200 EMA + OBV/CMF Reversal)")
     if st.session_state.exit_list:
         df_exit = pd.DataFrame(st.session_state.exit_list)

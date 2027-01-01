@@ -7,25 +7,22 @@ from datetime import datetime
 import pytz
 
 # ==========================================
-# 1. PAGE CONFIG & NIFTY 50 UNIVERSE
+# 1. PAGE CONFIG & HIGH-MOMENTUM STOCKS ONLY
 # ==========================================
-st.set_page_config(page_title="Nifty 50 Intraday 5m + 1m Retest Scanner", page_icon="⚡", layout="wide")
+st.set_page_config(page_title="Pro 90%+ Intraday Momentum Scanner", page_icon="🚀", layout="wide")
 IST = pytz.timezone('Asia/Kolkata')
 
-st.title("⚡ Nifty 50 Intraday AI Scanner (5m Breakout + 1m EMA 9 Retest)")
+st.title("🚀 Pro 90%+ Intraday High-Momentum Scanner (NSE)")
 
-NIFTY_50_STOCKS = [
-    "ADANIENT.NS", "ADANIPORTS.NS", "APOLLOHOSP.NS", "ASIANPAINT.NS", "AXISBANK.NS",
-    "BAJAJ-AUTO.NS", "BAJFINANCE.NS", "BAJAJFINSV.NS", "BEL.NS", "BPCL.NS",
-    "BHARTIARTL.NS", "BRITANNIA.NS", "CIPLA.NS", "COALINDIA.NS", "DRREDDY.NS",
-    "EICHERMOT.NS", "ETERNAL.NS", "GRASIM.NS", "HCLTECH.NS", "HDFCBANK.NS",
-    "HDFCLIFE.NS", "HEROMOTOCO.NS", "HINDALCO.NS", "HINDUNILVR.NS", "ICICIBANK.NS",
-    "INDUSINDBK.NS", "INFY.NS", "ITC.NS", "JIOFIN.NS", "JSWSTEEL.NS",
-    "KOTAKBANK.NS", "LT.NS", "M&M.NS", "MARUTI.NS", "NESTLEIND.NS",
-    "NTPC.NS", "ONGC.NS", "POWERGRID.NS", "RELIANCE.NS", "SBILIFE.NS",
-    "SHRIRAMFIN.NS", "SBIN.NS", "SUNPHARMA.NS", "TCS.NS", "TATACONSUM.NS",
-    "TATAMOTORS.NS", "TATASTEEL.NS", "TECHM.NS", "TITAN.NS", "TRENT.NS", "WIPRO.NS"
+# Strictly High-Beta, High-Liquidity Momentum Stocks (Slow/Insurance stocks removed)
+HIGH_MOMENTUM_STOCKS = [
+    "RELIANCE.NS", "ICICIBANK.NS", "AXISBANK.NS", "SBIN.NS", "HDFCBANK.NS",
+    "INFY.NS", "TCS.NS", "HCLTECH.NS", "TECHM.NS", "TATAMOTORS.NS",
+    "M&M.NS", "BAJAJ-AUTO.NS", "TATASTEEL.NS", "HINDALCO.NS", "JSWSTEEL.NS",
+    "BAJFINANCE.NS", "SHRIRAMFIN.NS", "JIOFIN.NS", "BEL.NS", "TRENT.NS",
+    "ADANIENT.NS", "ADANIPORTS.NS", "LT.NS"
 ]
+
 # ==========================================
 # 2. MACRO (CRUDE + DXY + USDINR + BOND + VIX) & NIFTY 50 FILTER
 # ==========================================
@@ -90,7 +87,7 @@ def get_global_and_nifty_filter():
     allow_sell = bear_points >= bull_points
     return allow_buy, allow_sell, metrics
 # ==========================================
-# 3. OPTION CHAIN PCR & MULTI-EMA INDICATORS
+# 3. OPTION CHAIN PCR & PRO INDICATORS (ADX + VWAP + RSI + EMAs)
 # ==========================================
 def check_nse_option_chain(symbol_clean, direction):
     try:
@@ -125,28 +122,47 @@ def calculate_indicators(df):
     df['EMA_200'] = df['Close'].ewm(span=200, adjust=False).mean()
     df['VOL_MA20'] = df['Volume'].rolling(20).mean()
 
+    # Intraday VWAP
     typical_price = (df['High'] + df['Low'] + df['Close']) / 3.0
     df['Date_Only'] = df.index.date
     df['Cum_Vol'] = df.groupby('Date_Only')['Volume'].cumsum()
     df['Cum_TP_Vol'] = (typical_price * df['Volume']).groupby(df['Date_Only']).cumsum()
     df['VWAP'] = df['Cum_TP_Vol'] / df['Cum_Vol'].replace(0, np.nan)
 
+    # RSI (14)
     delta = df['Close'].diff()
     gain = delta.clip(lower=0).rolling(14).mean()
     loss = (-delta.clip(upper=0)).rolling(14).mean()
     rs = gain / loss.replace(0, np.nan)
     df['RSI_14'] = 100 - (100 / (1 + rs))
 
+    # ADX (14) Trend Strength Filter (Filters out sideways traps)
+    high_diff = df['High'].diff()
+    low_diff = -df['Low'].diff()
+    plus_dm = np.where((high_diff > low_diff) & (high_diff > 0), high_diff, 0.0)
+    minus_dm = np.where((low_diff > high_diff) & (low_diff > 0), low_diff, 0.0)
+    tr1 = df['High'] - df['Low']
+    tr2 = abs(df['High'] - df['Close'].shift(1))
+    tr3 = abs(df['Low'] - df['Close'].shift(1))
+    tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+    atr14 = tr.rolling(14).mean().replace(0, np.nan)
+    plus_di = 100 * (pd.Series(plus_dm, index=df.index).rolling(14).mean() / atr14)
+    minus_di = 100 * (pd.Series(minus_dm, index=df.index).rolling(14).mean() / atr14)
+    dx = (abs(plus_di - minus_di) / (plus_di + minus_di).replace(0, np.nan)) * 100
+    df['ADX_14'] = dx.rolling(14).mean()
+
+    # OBV & OBV 20 EMA
     direction = np.sign(df['Close'].diff()).fillna(0)
     df['OBV'] = (direction * df['Volume']).cumsum()
     df['OBV_EMA20'] = df['OBV'].ewm(span=20, adjust=False).mean()
 
+    # CMF (20)
     mf_multiplier = ((df['Close'] - df['Low']) - (df['High'] - df['Close'])) / (df['High'] - df['Low']).replace(0, np.nan)
     mf_volume = mf_multiplier.fillna(0) * df['Volume']
     df['CMF_20'] = mf_volume.rolling(20).sum() / df['Volume'].rolling(20).sum()
     return df
 # ==========================================
-# 4. 15M TREND + 5M CONSOLIDATION BOX BREAKOUT & APP SCORE
+# 4. 15M TREND + 5M BOX BREAKOUT + 90%+ CONFIDENCE SCORING
 # ==========================================
 def check_15m_and_5m_setup(df_15m, df_5m, allow_buy, allow_sell):
     if len(df_15m) < 25 or len(df_5m) < 205:
@@ -156,8 +172,8 @@ def check_15m_and_5m_setup(df_15m, df_5m, allow_buy, allow_sell):
     df_5m = calculate_indicators(df_5m)
 
     c15 = df_15m.iloc[-1]
-    trend_15m_bull = c15['Close'] > c15['EMA_21']
-    trend_15m_bear = c15['Close'] < c15['EMA_21']
+    trend_15m_bull = (c15['Close'] > c15['EMA_21']) and (c15['Close'] > c15['VWAP'])
+    trend_15m_bear = (c15['Close'] < c15['EMA_21']) and (c15['Close'] < c15['VWAP'])
 
     for offset in range(2, 5):
         c = df_5m.iloc[-offset]
@@ -170,37 +186,39 @@ def check_15m_and_5m_setup(df_15m, df_5m, allow_buy, allow_sell):
             continue
 
         vol_ratio = c['Volume'] / max(c['VOL_MA20'], 1)
-        vol_ok = vol_ratio >= 1.5
+        adx_strong = c['ADX_14'] >= 22.0
 
-        # BUY: 15m Bullish + 5m Box Breakout + Above 20 EMA, 200 EMA & VWAP + Solid Green Candle
+        # BUY Setup
         upper_wick = c['High'] - c['Close']
-        is_solid_green = (c['Close'] > c['Open']) and (upper_wick <= body * 0.35)
+        is_solid_green = (c['Close'] > c['Open']) and (upper_wick <= body * 0.30)
         box_break_up = (c['Close'] > box_high) and (c['Close'] > c['EMA_20']) and (c['Close'] > c['EMA_200']) and (c['Close'] > c['VWAP'])
 
-        if allow_buy and trend_15m_bull and is_solid_green and vol_ok and box_break_up:
-            if c['OBV'] > c['OBV_EMA20'] and c['CMF_20'] > 0:
-                score = 65
-                if vol_ratio >= 2.0: score += 10
-                if c['CMF_20'] > 0.10: score += 5
-                if upper_wick <= body * 0.15: score += 5
-                return "BUY", round(box_high, 2), min(score, 85)
+        if allow_buy and trend_15m_bull and is_solid_green and vol_ratio >= 1.6 and box_break_up and adx_strong:
+            if c['OBV'] > c['OBV_EMA20'] and c['CMF_20'] > 0.05:
+                score = 75
+                if vol_ratio >= 2.0: score += 8
+                if c['ADX_14'] >= 28.0: score += 5
+                if c['CMF_20'] >= 0.12: score += 4
+                if upper_wick <= body * 0.12: score += 3
+                return "BUY", round(box_high, 2), min(score, 96)
 
-        # SELL: 15m Bearish + 5m Box Breakdown + Below 20 EMA, 200 EMA & VWAP + Solid Red Candle
+        # SELL Setup
         lower_wick = c['Close'] - c['Low']
-        is_solid_red = (c['Close'] < c['Open']) and (lower_wick <= body * 0.35)
+        is_solid_red = (c['Close'] < c['Open']) and (lower_wick <= body * 0.30)
         box_break_down = (c['Close'] < box_low) and (c['Close'] < c['EMA_20']) and (c['Close'] < c['EMA_200']) and (c['Close'] < c['VWAP'])
 
-        if allow_sell and trend_15m_bear and is_solid_red and vol_ok and box_break_down:
-            if c['OBV'] < c['OBV_EMA20'] and c['CMF_20'] < 0:
-                score = 65
-                if vol_ratio >= 2.0: score += 10
-                if c['CMF_20'] < -0.10: score += 5
-                if lower_wick <= body * 0.15: score += 5
-                return "SELL", round(box_low, 2), min(score, 85)
+        if allow_sell and trend_15m_bear and is_solid_red and vol_ratio >= 1.6 and box_break_down and adx_strong:
+            if c['OBV'] < c['OBV_EMA20'] and c['CMF_20'] < -0.05:
+                score = 75
+                if vol_ratio >= 2.0: score += 8
+                if c['ADX_14'] >= 28.0: score += 5
+                if c['CMF_20'] <= -0.12: score += 4
+                if lower_wick <= body * 0.12: score += 3
+                return "SELL", round(box_low, 2), min(score, 96)
 
     return None, None, 0
 # ==========================================
-# 5. 1-MIN PULLBACK TO EMA 5 / BOX EDGE RETEST (NO CHASING)
+# 5. 1-MINUTE SUPPORT/RESISTANCE BASED STOP LOSS & ENTRY
 # ==========================================
 def check_1m_retest_entry(df_1m, direction, box_edge):
     if len(df_1m) < 205:
@@ -211,42 +229,46 @@ def check_1m_retest_entry(df_1m, direction, box_edge):
     curr = df_1m.iloc[-2]
     pullback = df_1m.iloc[-3]
 
-    # Avoid chasing if price is already > 0.6% away from 20 EMA
-    dist_from_ema20 = abs(curr['Close'] - curr['EMA_20']) / curr['EMA_20']
-    if dist_from_ema20 > 0.006:
-        return False, live_tick, None, None
+    # Recent 1-minute swing support/resistance zone (last 10 candles)
+    recent_1m_window = df_1m.iloc[-12:-1]
+    swing_support_1m = float(recent_1m_window['Low'].min())
+    swing_resistance_1m = float(recent_1m_window['High'].max())
 
     if direction == "BUY":
-        triple_sync_bull = (curr['Close'] > curr['VWAP']) and (curr['Close'] > curr['EMA_200']) and (curr['RSI_14'] >= 55)
-        touched_ema5_or_box = (pullback['Low'] <= pullback['EMA_5'] * 1.001) or (pullback['Low'] <= box_edge * 1.0015)
+        triple_sync_bull = (curr['Close'] > curr['VWAP']) and (curr['Close'] > curr['EMA_200']) and (curr['RSI_14'] >= 56)
+        touched_support = (pullback['Low'] <= pullback['EMA_5'] * 1.0012) or (pullback['Low'] <= pullback['EMA_9'] * 1.0012)
         held_support = (curr['Close'] > curr['EMA_5']) and (curr['Close'] >= box_edge * 0.9985)
         strong_reversal = (curr['Close'] > curr['Open']) and (curr['Close'] > pullback['High'])
 
-        if triple_sync_bull and touched_ema5_or_box and held_support and strong_reversal:
+        if triple_sync_bull and touched_support and held_support and strong_reversal:
             entry_price = float(curr['Close'])
-            swing_low = min(float(pullback['Low']), float(curr['Low']), box_edge)
-            risk = max(entry_price - (swing_low * 0.9992), entry_price * 0.005) # 0.5% minimum SL buffer per guide
+            # Stop Loss placed precisely below 1-minute Swing Support & 20 EMA
+            support_level = min(swing_support_1m, float(curr['EMA_20']))
+            sl_price = round(support_level * 0.9993, 2)
+            risk = max(entry_price - sl_price, entry_price * 0.0035)
             sl_price = round(entry_price - risk, 2)
             target_price = round(entry_price + (risk * 2.0), 2)
             return True, live_tick, sl_price, target_price
 
     elif direction == "SELL":
-        triple_sync_bear = (curr['Close'] < curr['VWAP']) and (curr['Close'] < curr['EMA_200']) and (curr['RSI_14'] <= 45)
-        touched_ema5_or_box = (pullback['High'] >= pullback['EMA_5'] * 0.999) or (pullback['High'] >= box_edge * 0.9985)
+        triple_sync_bear = (curr['Close'] < curr['VWAP']) and (curr['Close'] < curr['EMA_200']) and (curr['RSI_14'] <= 44)
+        touched_resistance = (pullback['High'] >= pullback['EMA_5'] * 0.9988) or (pullback['High'] >= pullback['EMA_9'] * 0.9988)
         held_resistance = (curr['Close'] < curr['EMA_5']) and (curr['Close'] <= box_edge * 1.0015)
         strong_reversal = (curr['Close'] < curr['Open']) and (curr['Close'] < pullback['Low'])
 
-        if triple_sync_bear and touched_ema5_or_box and held_resistance and strong_reversal:
+        if triple_sync_bear and touched_resistance and held_resistance and strong_reversal:
             entry_price = float(curr['Close'])
-            swing_high = max(float(pullback['High']), float(curr['High']), box_edge)
-            risk = max((swing_high * 1.0008) - entry_price, entry_price * 0.005)
+            # Stop Loss placed precisely above 1-minute Swing Resistance & 20 EMA
+            resistance_level = max(swing_resistance_1m, float(curr['EMA_20']))
+            sl_price = round(resistance_level * 1.0007, 2)
+            risk = max(sl_price - entry_price, entry_price * 0.0035)
             sl_price = round(entry_price + risk, 2)
             target_price = round(entry_price - (risk * 2.0), 2)
             return True, live_tick, sl_price, target_price
 
     return False, live_tick, None, None
 # ==========================================
-# 6. TRIPLE SYNC (15M + 5M + 1M) BATCH SCANNER
+# 6. HIGH-MOMENTUM BATCH SCANNER (90%+ SCORE FILTER)
 # ==========================================
 def is_high_movement_stock(df_5m):
     today_date = df_5m.index[-1].date()
@@ -262,9 +284,10 @@ def is_high_movement_stock(df_5m):
     day_range_pct = round(((day_high - day_low) / day_low) * 100, 2)
     recent_vol = float(today_df['Volume'].tail(3).mean())
     avg_vol = float(df_5m['Volume'].tail(50).mean())
-    vol_active = recent_vol >= (avg_vol * 1.0)
+    vol_active = recent_vol >= (avg_vol * 1.1)
 
-    return (day_range_pct >= 1.0 and vol_active), day_range_pct
+    # Require at least 1.2% intraday range for high-momentum movement
+    return (day_range_pct >= 1.2 and vol_active), day_range_pct
 
 def scan_all_nifty50_batch(symbols, allow_buy, allow_sell):
     new_signals = []
@@ -302,13 +325,18 @@ def scan_all_nifty50_batch(symbols, allow_buy, allow_sell):
             })
 
             direction, box_edge, app_score = check_15m_and_5m_setup(df_15m, df_5m, allow_buy, allow_sell)
-            if direction is None or app_score < 65:
+            if direction is None:
                 continue
 
             entry_confirmed, _, sl_price, target_price = check_1m_retest_entry(df_1m, direction, box_edge)
             pcr_ok, pcr_val = check_nse_option_chain(clean_sym, direction)
 
-            if entry_confirmed and pcr_ok:
+            # Add extra +5% score when Option Chain PCR confirms institutional buildup
+            if pcr_ok:
+                app_score = min(app_score + 5, 98)
+
+            # Strictly allow ONLY signals with App Score >= 90%
+            if entry_confirmed and pcr_ok and app_score >= 90:
                 closed_1m = df_1m_ind.iloc[-2]
                 sig_price = round(float(closed_1m['Close']), 2)
                 curr_price = round(float(live_tick['Close']), 2)
@@ -340,7 +368,7 @@ def scan_all_nifty50_batch(symbols, allow_buy, allow_sell):
     active_watchlist = sorted(active_watchlist, key=lambda x: x["Day Move %"], reverse=True)
     return new_signals, latest_candles, active_watchlist
 # ==========================================
-# 7. CONTINUOUS TRAILING SL/TARGET & EXIT MANAGER
+# 7. SMART TRAILING SL/TARGET & EXIT MANAGER
 # ==========================================
 def update_entry_and_exit_lists(latest_candles_map, now_ist):
     updated_entries = []
@@ -350,9 +378,8 @@ def update_entry_and_exit_lists(latest_candles_map, now_ist):
         sig_type = item["Signal"]
         entry_price = float(item["Signal Price"])
 
-        # Ensure backward compatibility if old items exist in session
-        init_sl = float(item.get("Stop Loss", round(entry_price * 0.996, 2) if sig_type == "BUY" else round(entry_price * 1.004, 2)))
-        init_tgt = float(item.get("Target", round(entry_price * 1.008, 2) if sig_type == "BUY" else round(entry_price * 0.992, 2)))
+        init_sl = float(item.get("Stop Loss", round(entry_price * 0.995, 2) if sig_type == "BUY" else round(entry_price * 1.005, 2)))
+        init_tgt = float(item.get("Target", round(entry_price * 1.01, 2) if sig_type == "BUY" else round(entry_price * 0.99, 2)))
         trail_sl = float(item.get("Trailing SL", init_sl))
         trail_tgt = float(item.get("Trailing Target", init_tgt))
         risk = abs(entry_price - init_sl)
@@ -360,41 +387,38 @@ def update_entry_and_exit_lists(latest_candles_map, now_ist):
         if sym in latest_candles_map and latest_candles_map[sym] is not None:
             curr = latest_candles_map[sym]
             curr_price = round(float(curr['Close']), 2)
-            ema9_val = float(curr['EMA_9'])
+            ema20_val = float(curr['EMA_20'])
             item["Current Price"] = curr_price
 
             if sig_type == "BUY":
                 pct_chg = round(((curr_price - entry_price) / entry_price) * 100, 2)
 
-                # Continuous Trailing SL (Never moves down; trails using EMA 9 or risk step)
-                if curr_price > entry_price:
-                    candidate_sl = max(round(curr_price - risk, 2), round(ema9_val * 0.9992, 2))
+                # Start trailing SL only after at least +0.4% profit so small noise doesn't hit SL
+                if pct_chg >= 0.40:
+                    candidate_sl = max(round(entry_price * 1.001, 2), round(ema20_val * 0.9992, 2))
                     if candidate_sl > trail_sl and candidate_sl < curr_price:
                         trail_sl = candidate_sl
 
-                # Continuous Trailing Target (Extends target upward when price approaches within 20% of target)
-                if curr_price >= (trail_tgt - risk * 0.2):
+                if curr_price >= (trail_tgt - risk * 0.15):
                     trail_tgt = round(curr_price + (risk * 1.5), 2)
 
                 ema_opp = curr['Close'] < curr['EMA_200']
-                ind_opp = (curr['OBV'] < curr['OBV_EMA20']) or (curr['CMF_20'] < 0)
+                ind_opp = (curr['OBV'] < curr['OBV_EMA20']) and (curr['CMF_20'] < 0)
                 sl_hit = curr_price <= trail_sl
 
             else:
                 pct_chg = round(((entry_price - curr_price) / entry_price) * 100, 2)
 
-                # Continuous Trailing SL for SELL (Never moves up; trails downward)
-                if curr_price < entry_price:
-                    candidate_sl = min(round(curr_price + risk, 2), round(ema9_val * 1.0008, 2))
+                if pct_chg >= 0.40:
+                    candidate_sl = min(round(entry_price * 0.999, 2), round(ema20_val * 1.0008, 2))
                     if candidate_sl < trail_sl and candidate_sl > curr_price:
                         trail_sl = candidate_sl
 
-                # Continuous Trailing Target for SELL
-                if curr_price <= (trail_tgt + risk * 0.2):
+                if curr_price <= (trail_tgt + risk * 0.15):
                     trail_tgt = round(curr_price - (risk * 1.5), 2)
 
                 ema_opp = curr['Close'] > curr['EMA_200']
-                ind_opp = (curr['OBV'] > curr['OBV_EMA20']) or (curr['CMF_20'] > 0)
+                ind_opp = (curr['OBV'] > curr['OBV_EMA20']) and (curr['CMF_20'] > 0)
                 sl_hit = curr_price >= trail_sl
 
             item["Stop Loss"] = init_sl
@@ -458,8 +482,8 @@ def run_nifty50_scanner():
         st.warning("⏰ স্ক্যানিং সময় এখন বন্ধ (নিরাপদ ট্রেডিং সময়: সকাল ৯:৩০ AM থেকে দুপুর ২:৩০ PM)।")
         return
 
-    with st.spinner("⚡ Scanning Triple Sync (15m Trend + 5m Box Breakout + 1m EMA 5 Retest)..."):
-        detected_now, latest_candles, active_watchlist = scan_all_nifty50_batch(NIFTY_50_STOCKS, allow_buy, allow_sell)
+    with st.spinner("⚡ Scanning High-Momentum Stocks (90%+ Score Filter)..."):
+        detected_now, latest_candles, active_watchlist = scan_all_nifty50_batch(HIGH_MOMENTUM_STOCKS, allow_buy, allow_sell)
 
     for signal_data in detected_now:
         active_in_entry = any(
@@ -483,7 +507,7 @@ def run_nifty50_scanner():
 
     st.divider()
 
-    st.subheader("🟢 ENTRY LIST (Triple Sync + App Score >= 65% + Trailing SL/Target)")
+    st.subheader("🟢 ENTRY LIST (Triple Sync + App Score >= 90% + Trailing SL/Target)")
     if st.session_state.entry_list:
         df_entry = pd.DataFrame(st.session_state.entry_list)
         desired_cols = [

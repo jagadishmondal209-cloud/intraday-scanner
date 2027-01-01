@@ -422,10 +422,11 @@ def run_nifty50_scanner():
     # Display ENTRY List
     st.subheader("🟢 ENTRY LIST (5m Signal + 1m EMA 9 Retest Confirmed)")
     if st.session_state.entry_list:
-        df_entry = pd.DataFrame(st.session_state.entry_list)[
-            ["Stock", "Signal", "Day Move %", "5m Level", "Signal Time", "Signal Price", "Current Price", "Change %"]
-        ]
-        st.dataframe(df_entry, use_container_width=True)
+        df_entry = pd.DataFrame(st.session_state.entry_list)
+        desired_cols = ["Stock", "Signal", "Day Move %", "5m Level", "Signal Time", "Signal Price", "Current Price", "Change %"]
+        available_cols = [c for c in desired_cols if c in df_entry.columns]
+        st.dataframe(df_entry[available_cols], use_container_width=True)
+
     else:
         st.info("Scanning active stocks every 15s... Waiting for 5m solid breakout + 1m EMA 9 pullback entry.")
 

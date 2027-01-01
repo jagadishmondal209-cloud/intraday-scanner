@@ -186,40 +186,48 @@ def check_5m_setup(df_5m, allow_buy, allow_sell):
 
     return None, None
 # ==========================================
-# 5. HIGH-ACCURACY 1-MINUTE RETEST & MOMENTUM ENTRY
+# 5. 1-MINUTE RETEST ENTRY WITH EXACT SL & TARGET
 # ==========================================
 def check_1m_retest_entry(df_1m, direction, breakout_level):
     if len(df_1m) < 205:
-        return False, None
+        return False, None, None, None
 
     df_1m = calculate_indicators(df_1m)
     live_tick = df_1m.iloc[-1]
-    curr = df_1m.iloc[-2]       # Just closed reversal candle
-    pullback = df_1m.iloc[-3]   # Previous pullback candle
+    curr = df_1m.iloc[-2]
+    pullback = df_1m.iloc[-3]
 
     if direction == "BUY":
-        # Must be above VWAP, above 1m 200 EMA, and strong RSI momentum (> 55)
         trend_strong = (curr['Close'] > curr['VWAP']) and (curr['Close'] > curr['EMA_200']) and (curr['RSI_14'] >= 55)
         touched_support = (pullback['Low'] <= pullback['EMA_9'] * 1.0015) or (curr['Low'] <= curr['EMA_9'] * 1.0015)
         held_support = (curr['Close'] > curr['EMA_9']) and (curr['Close'] >= breakout_level * 0.9985)
-        # Reversal candle must be green AND break above the pullback candle's high
         strong_reversal = (curr['Close'] > curr['Open']) and (curr['Close'] > pullback['High'])
 
         if trend_strong and touched_support and held_support and strong_reversal:
-            return True, live_tick
+            entry_price = float(curr['Close'])
+            swing_low = min(float(pullback['Low']), float(curr['Low']), float(curr['EMA_9']))
+            sl_price = round(swing_low * 0.9992, 2)
+            risk = max(entry_price - sl_price, entry_price * 0.0025) # Minimum 0.25% safe risk buffer
+            sl_price = round(entry_price - risk, 2)
+            target_price = round(entry_price + (risk * 2.0), 2)
+            return True, live_tick, sl_price, target_price
 
     elif direction == "SELL":
-        # Must be below VWAP, below 1m 200 EMA, and weak RSI momentum (< 45)
         trend_weak = (curr['Close'] < curr['VWAP']) and (curr['Close'] < curr['EMA_200']) and (curr['RSI_14'] <= 45)
         touched_resistance = (pullback['High'] >= pullback['EMA_9'] * 0.9985) or (curr['High'] >= curr['EMA_9'] * 0.9985)
         held_resistance = (curr['Close'] < curr['EMA_9']) and (curr['Close'] <= breakout_level * 1.0015)
-        # Reversal candle must be red AND break below the pullback candle's low
         strong_reversal = (curr['Close'] < curr['Open']) and (curr['Close'] < pullback['Low'])
 
         if trend_weak and touched_resistance and held_resistance and strong_reversal:
-            return True, live_tick
+            entry_price = float(curr['Close'])
+            swing_high = max(float(pullback['High']), float(curr['High']), float(curr['EMA_9']))
+            sl_price = round(swing_high * 1.0008, 2)
+            risk = max(sl_price - entry_price, entry_price * 0.0025)
+            sl_price = round(entry_price + risk, 2)
+            target_price = round(entry_price - (risk * 2.0), 2)
+            return True, live_tick, sl_price, target_price
 
-    return False, live_tick
+    return False, live_tick, None, None
 # ==========================================
 # 6. AUTO HIGH-MOVEMENT FILTER + FAST BATCH SCANNER
 # ==========================================
@@ -235,7 +243,6 @@ def is_high_movement_stock(df_5m):
         return False, 0.0
 
     day_range_pct = round(((day_high - day_low) / day_low) * 100, 2)
-
     recent_vol = float(today_df['Volume'].tail(3).mean())
     avg_vol = float(df_5m['Volume'].tail(50).mean())
     vol_active = recent_vol >= (avg_vol * 0.9)
@@ -265,25 +272,21 @@ def scan_all_nifty50_batch(symbols, allow_buy, allow_sell):
             live_tick = df_1m_ind.iloc[-1]
             latest_candles[clean_sym] = live_tick
 
-            # Step 0: Auto-Filter for Today's High-Movement Stocks Only
             high_move, day_range_pct = is_high_movement_stock(df_5m)
             if not high_move:
                 continue
 
-            # Save to active watchlist so user can see which stocks are being scanned
             active_watchlist.append({
                 "Stock": clean_sym,
                 "Current Price": round(float(live_tick['Close']), 2),
                 "Day Move %": day_range_pct
             })
 
-            # Step 1: 5-Minute Breakout & Fake Trap Check
             direction, breakout_level = check_5m_setup(df_5m, allow_buy, allow_sell)
             if direction is None:
                 continue
 
-            # Step 2: 1-Minute EMA 9 Pullback + VWAP + RSI Confirmation
-            entry_confirmed, _ = check_1m_retest_entry(df_1m, direction, breakout_level)
+            entry_confirmed, _, sl_price, target_price = check_1m_retest_entry(df_1m, direction, breakout_level)
             if entry_confirmed and check_nse_option_chain(clean_sym, direction):
                 closed_1m = df_1m_ind.iloc[-2]
                 sig_price = round(float(closed_1m['Close']), 2)
@@ -301,20 +304,22 @@ def scan_all_nifty50_batch(symbols, allow_buy, allow_sell):
                     "Stock": clean_sym,
                     "Signal": direction,
                     "Day Move %": day_range_pct,
-                    "5m Level": breakout_level,
                     "Signal Time": candle_ts.strftime("%I:%M %p"),
                     "Signal Price": sig_price,
                     "Current Price": curr_price,
+                    "Stop Loss": sl_price,
+                    "Target": target_price,
+                    "Trailing SL": sl_price,
+                    "Trailing Target": target_price,
                     "Change %": pct_chg
                 })
         except Exception:
             continue
 
-    # Sort active watchlist by highest Day Move % first
     active_watchlist = sorted(active_watchlist, key=lambda x: x["Day Move %"], reverse=True)
     return new_signals, latest_candles, active_watchlist
 # ==========================================
-# 7. ENTRY & EXIT LIST MANAGER
+# 7. CONTINUOUS TRAILING SL/TARGET & EXIT MANAGER
 # ==========================================
 def update_entry_and_exit_lists(latest_candles_map, now_ist):
     updated_entries = []
@@ -322,35 +327,71 @@ def update_entry_and_exit_lists(latest_candles_map, now_ist):
     for item in st.session_state.entry_list:
         sym = item["Stock"]
         sig_type = item["Signal"]
-        entry_price = item["Signal Price"]
+        entry_price = float(item["Signal Price"])
+
+        # Ensure backward compatibility if old items exist in session
+        init_sl = float(item.get("Stop Loss", round(entry_price * 0.996, 2) if sig_type == "BUY" else round(entry_price * 1.004, 2)))
+        init_tgt = float(item.get("Target", round(entry_price * 1.008, 2) if sig_type == "BUY" else round(entry_price * 0.992, 2)))
+        trail_sl = float(item.get("Trailing SL", init_sl))
+        trail_tgt = float(item.get("Trailing Target", init_tgt))
+        risk = abs(entry_price - init_sl)
 
         if sym in latest_candles_map and latest_candles_map[sym] is not None:
             curr = latest_candles_map[sym]
             curr_price = round(float(curr['Close']), 2)
+            ema9_val = float(curr['EMA_9'])
             item["Current Price"] = curr_price
 
             if sig_type == "BUY":
                 pct_chg = round(((curr_price - entry_price) / entry_price) * 100, 2)
+
+                # Continuous Trailing SL (Never moves down; trails using EMA 9 or risk step)
+                if curr_price > entry_price:
+                    candidate_sl = max(round(curr_price - risk, 2), round(ema9_val * 0.9992, 2))
+                    if candidate_sl > trail_sl and candidate_sl < curr_price:
+                        trail_sl = candidate_sl
+
+                # Continuous Trailing Target (Extends target upward when price approaches within 20% of target)
+                if curr_price >= (trail_tgt - risk * 0.2):
+                    trail_tgt = round(curr_price + (risk * 1.5), 2)
+
+                ema_opp = curr['Close'] < curr['EMA_200']
+                ind_opp = (curr['OBV'] < curr['OBV_EMA20']) or (curr['CMF_20'] < 0)
+                sl_hit = curr_price <= trail_sl
+
             else:
                 pct_chg = round(((entry_price - curr_price) / entry_price) * 100, 2)
 
-            item["Change %"] = pct_chg
+                # Continuous Trailing SL for SELL (Never moves up; trails downward)
+                if curr_price < entry_price:
+                    candidate_sl = min(round(curr_price + risk, 2), round(ema9_val * 1.0008, 2))
+                    if candidate_sl < trail_sl and candidate_sl > curr_price:
+                        trail_sl = candidate_sl
 
-            if sig_type == "BUY":
-                ema_opp = curr['Close'] < curr['EMA_200']
-                ind_opp = (curr['OBV'] < curr['OBV_EMA20']) or (curr['CMF_20'] < 0)
-            else:
+                # Continuous Trailing Target for SELL
+                if curr_price <= (trail_tgt + risk * 0.2):
+                    trail_tgt = round(curr_price - (risk * 1.5), 2)
+
                 ema_opp = curr['Close'] > curr['EMA_200']
                 ind_opp = (curr['OBV'] > curr['OBV_EMA20']) or (curr['CMF_20'] > 0)
+                sl_hit = curr_price >= trail_sl
+
+            item["Stop Loss"] = init_sl
+            item["Target"] = init_tgt
+            item["Trailing SL"] = trail_sl
+            item["Trailing Target"] = trail_tgt
+            item["Change %"] = pct_chg
 
             already_exited = any(ex["Stock"] == sym and ex["Original Signal"] == sig_type for ex in st.session_state.exit_list)
-            if ema_opp and ind_opp and not already_exited:
+            if ((ema_opp and ind_opp) or sl_hit) and not already_exited:
+                exit_reason = "Trailing SL Hit" if sl_hit else "200 EMA + OBV/CMF Reversal"
                 st.session_state.exit_list.insert(0, {
                     "Stock": sym,
                     "Original Signal": sig_type,
                     "Entry Price": entry_price,
                     "Exit Price": curr_price,
                     "Final Return %": pct_chg,
+                    "Reason": exit_reason,
                     "Exit Time": now_ist.strftime("%I:%M:%S %p")
                 })
 
@@ -388,7 +429,7 @@ def run_nifty50_scanner():
     c4.metric("USD / INR", f"{macro['INR_Chg']}%")
     c5.metric("US 10Y Bond", f"{macro['US10Y_Chg']}%")
 
-    st.caption(f"🕒 Time: {now_ist.strftime('%I:%M:%S %p IST')} | Auto-Scan: Every 15s | Buy Filter: {'✅ ON' if allow_buy else '🚫 BLOCKED'} | Sell Filter: {'✅ ON' if allow_sell else '🚫 BLOCKED'}")
+    st.caption(f"🕒 Time: {now_ist.strftime('%I:%M:%S %p IST')} | Auto-Scan: Every 15s (9:25 AM - 2:30 PM) | Buy Filter: {'✅ ON' if allow_buy else '🚫 BLOCKED'} | Sell Filter: {'✅ ON' if allow_sell else '🚫 BLOCKED'}")
     st.divider()
 
     if not market_open:
@@ -399,18 +440,19 @@ def run_nifty50_scanner():
         detected_now, latest_candles, active_watchlist = scan_all_nifty50_batch(NIFTY_50_STOCKS, allow_buy, allow_sell)
 
     for signal_data in detected_now:
-        exists = any(
-            x["Stock"] == signal_data["Stock"] and
-            x["Signal"] == signal_data["Signal"] and
-            x["Signal Time"] == signal_data["Signal Time"]
+        active_in_entry = any(
+            x["Stock"] == signal_data["Stock"] and x["Signal"] == signal_data["Signal"]
             for x in st.session_state.entry_list
         )
-        if not exists:
+        already_exited = any(
+            ex["Stock"] == signal_data["Stock"] and ex["Original Signal"] == signal_data["Signal"]
+            for ex in st.session_state.exit_list
+        )
+        if not active_in_entry and not already_exited:
             st.session_state.entry_list.insert(0, signal_data)
 
     update_entry_and_exit_lists(latest_candles, now_ist)
 
-    # Display Active High-Movement Stocks Currently Being Scanned
     with st.expander(f"🔍 Active High-Movement Stocks Under Scan ({len(active_watchlist)} Stocks)", expanded=True):
         if active_watchlist:
             st.dataframe(pd.DataFrame(active_watchlist), use_container_width=True, height=200)
@@ -419,21 +461,21 @@ def run_nifty50_scanner():
 
     st.divider()
 
-    # Display ENTRY List
-    st.subheader("🟢 ENTRY LIST (5m Signal + 1m EMA 9 Retest Confirmed)")
+    st.subheader("🟢 ENTRY LIST (Live Trailing SL & Target)")
     if st.session_state.entry_list:
         df_entry = pd.DataFrame(st.session_state.entry_list)
-        desired_cols = ["Stock", "Signal", "Day Move %", "5m Level", "Signal Time", "Signal Price", "Current Price", "Change %"]
+        desired_cols = [
+            "Stock", "Signal", "Signal Time", "Signal Price", "Current Price",
+            "Stop Loss", "Target", "Trailing SL", "Trailing Target", "Change %"
+        ]
         available_cols = [c for c in desired_cols if c in df_entry.columns]
         st.dataframe(df_entry[available_cols], use_container_width=True)
-
     else:
         st.info("Scanning active stocks every 15s... Waiting for 5m solid breakout + 1m EMA 9 pullback entry.")
 
     st.divider()
 
-    # Display EXIT List
-    st.subheader("🔴 EXIT LIST (200 EMA + OBV/CMF Reversal)")
+    st.subheader("🔴 EXIT LIST (Trailing SL Hit or 200 EMA + OBV/CMF Reversal)")
     if st.session_state.exit_list:
         df_exit = pd.DataFrame(st.session_state.exit_list)
         st.dataframe(df_exit, use_container_width=True)

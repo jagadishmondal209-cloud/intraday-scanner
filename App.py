@@ -221,8 +221,33 @@ def check_1m_retest_entry(df_1m, direction, breakout_level):
 
     return False, live_tick
 # ==========================================
-# 6. FAST BATCH SCANNER (5M SETUP + 1M RETEST)
+# 6. AUTO HIGH-MOVEMENT FILTER + FAST BATCH SCANNER
 # ==========================================
+def is_high_movement_stock(df_5m):
+    """
+    Automatically filters out slow/sideways stocks.
+    Requires today's intraday High-Low range >= 1.0% and active volume.
+    """
+    today_date = df_5m.index[-1].date()
+    today_df = df_5m[df_5m.index.date == today_date]
+    if len(today_df) < 3:
+        return False, 0.0
+
+    day_high = float(today_df['High'].max())
+    day_low = float(today_df['Low'].min())
+    if day_low == 0:
+        return False, 0.0
+
+    day_range_pct = round(((day_high - day_low) / day_low) * 100, 2)
+
+    # Check if recent 5m volume is active compared to average
+    recent_vol = float(today_df['Volume'].tail(3).mean())
+    avg_vol = float(df_5m['Volume'].tail(50).mean())
+    vol_active = recent_vol >= (avg_vol * 0.9)
+
+    # Only allow stocks moving >= 1.0% today with active volume
+    return (day_range_pct >= 1.0 and vol_active), day_range_pct
+
 def scan_all_nifty50_batch(symbols, allow_buy, allow_sell):
     new_signals = []
     latest_candles = {}
@@ -245,10 +270,17 @@ def scan_all_nifty50_batch(symbols, allow_buy, allow_sell):
             live_tick = df_1m_ind.iloc[-1]
             latest_candles[clean_sym] = live_tick
 
+            # Step 0: Auto-Filter for Today's High-Movement Stocks Only
+            high_move, day_range_pct = is_high_movement_stock(df_5m)
+            if not high_move:
+                continue
+
+            # Step 1: 5-Minute Breakout & Fake Trap Check
             direction, breakout_level = check_5m_setup(df_5m, allow_buy, allow_sell)
             if direction is None:
                 continue
 
+            # Step 2: 1-Minute EMA 9 Pullback + VWAP + RSI Confirmation
             entry_confirmed, _ = check_1m_retest_entry(df_1m, direction, breakout_level)
             if entry_confirmed and check_nse_option_chain(clean_sym, direction):
                 closed_1m = df_1m_ind.iloc[-2]
@@ -266,6 +298,7 @@ def scan_all_nifty50_batch(symbols, allow_buy, allow_sell):
                 new_signals.append({
                     "Stock": clean_sym,
                     "Signal": direction,
+                    "Day Move %": day_range_pct,
                     "5m Level": breakout_level,
                     "Signal Time": candle_ts.strftime("%I:%M %p"),
                     "Signal Price": sig_price,

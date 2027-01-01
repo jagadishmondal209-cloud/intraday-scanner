@@ -7,20 +7,33 @@ from datetime import datetime
 import pytz
 
 # ==========================================
-# 1. PAGE CONFIG & HIGH-MOMENTUM STOCKS ONLY
+# 1. PAGE CONFIG & TOP 75 HIGH-MOMENTUM F&O (OPTION) STOCKS
 # ==========================================
-st.set_page_config(page_title="Pro 90%+ Intraday Momentum Scanner", page_icon="🚀", layout="wide")
+st.set_page_config(page_title="Pro 90%+ Intraday F&O Momentum Scanner", page_icon="🚀", layout="wide")
 IST = pytz.timezone('Asia/Kolkata')
 
-st.title("🚀 Pro 90%+ Intraday High-Momentum Scanner (NSE)")
+st.title("🚀 Pro 90%+ Intraday High-Momentum Option Stocks Scanner")
 
-# Strictly High-Beta, High-Liquidity Momentum Stocks (Slow/Insurance stocks removed)
+# Top 75 High-Beta, High-Liquidity NSE F&O (Option) Stocks
 HIGH_MOMENTUM_STOCKS = [
+    # Nifty 50 High-Momentum Movers
     "RELIANCE.NS", "ICICIBANK.NS", "AXISBANK.NS", "SBIN.NS", "HDFCBANK.NS",
-    "INFY.NS", "TCS.NS", "HCLTECH.NS", "TECHM.NS", "TATAMOTORS.NS",
-    "M&M.NS", "BAJAJ-AUTO.NS", "TATASTEEL.NS", "HINDALCO.NS", "JSWSTEEL.NS",
-    "BAJFINANCE.NS", "SHRIRAMFIN.NS", "JIOFIN.NS", "BEL.NS", "TRENT.NS",
-    "ADANIENT.NS", "ADANIPORTS.NS", "LT.NS"
+    "INDUSINDBK.NS", "KOTAKBANK.NS", "INFY.NS", "TCS.NS", "HCLTECH.NS",
+    "TECHM.NS", "WIPRO.NS", "TATAMOTORS.NS", "M&M.NS", "BAJAJ-AUTO.NS",
+    "EICHERMOT.NS", "MARUTI.NS", "TATASTEEL.NS", "HINDALCO.NS", "JSWSTEEL.NS",
+    "BAJFINANCE.NS", "BAJAJFINSV.NS", "SHRIRAMFIN.NS", "JIOFIN.NS", "BEL.NS",
+    "TRENT.NS", "ADANIENT.NS", "ADANIPORTS.NS", "LT.NS", "NTPC.NS",
+    "ONGC.NS", "COALINDIA.NS", "BPCL.NS", "SUNPHARMA.NS", "TITAN.NS",
+
+    # High-Beta Nifty Next 50 & Midcap F&O (Option) Movers
+    "HAL.NS", "MAZDOCK.NS", "BHEL.NS", "PFC.NS", "RECLTD.NS",
+    "IRCTC.NS", "RVNL.NS", "BANKBARODA.NS", "PNB.NS", "CANBK.NS",
+    "FEDERALBNK.NS", "IDFCFIRSTB.NS", "CHOLAFIN.NS", "MUTHOOTFIN.NS", "MANAPPURAM.NS",
+    "LICHSGFIN.NS", "DIXON.NS", "POLYCAB.NS", "HAVELLS.NS", "VOLTAS.NS",
+    "PERSISTENT.NS", "COFORGE.NS", "LTIM.NS", "MPHASIS.NS", "KPITTECH.NS",
+    "DLF.NS", "GODREJPROP.NS", "OBEROIRLTY.NS", "LODHA.NS", "ETERNAL.NS",
+    "VEDL.NS", "NMDC.NS", "NATIONALUM.NS", "SAIL.NS", "JINDALSTEL.NS",
+    "TATAPOWER.NS", "CESC.NS", "TVSMOTOR.NS", "ASHOKLEY.NS", "CUMMINSIND.NS"
 ]
 
 # ==========================================
@@ -268,7 +281,7 @@ def check_1m_retest_entry(df_1m, direction, box_edge):
 
     return False, live_tick, None, None
 # ==========================================
-# 6. HIGH-MOMENTUM BATCH SCANNER (90%+ SCORE FILTER)
+# 6. ULTRA-FAST 75 F&O STOCKS SCANNER (90%+ SCORE ONLY)
 # ==========================================
 def is_high_movement_stock(df_5m):
     today_date = df_5m.index[-1].date()
@@ -286,7 +299,6 @@ def is_high_movement_stock(df_5m):
     avg_vol = float(df_5m['Volume'].tail(50).mean())
     vol_active = recent_vol >= (avg_vol * 1.1)
 
-    # Require at least 1.2% intraday range for high-momentum movement
     return (day_range_pct >= 1.2 and vol_active), day_range_pct
 
 def scan_all_nifty50_batch(symbols, allow_buy, allow_sell):
@@ -295,34 +307,61 @@ def scan_all_nifty50_batch(symbols, allow_buy, allow_sell):
     active_watchlist = []
 
     try:
-        raw_15m = yf.download(symbols, period="5d", interval="15m", group_by="ticker", progress=False, threads=True)
+        # Step 1: Download 5m data first for all 75 F&O stocks to quickly filter active movers
         raw_5m = yf.download(symbols, period="5d", interval="5m", group_by="ticker", progress=False, threads=True)
-        raw_1m = yf.download(symbols, period="2d", interval="1m", group_by="ticker", progress=False, threads=True)
     except Exception:
         return new_signals, latest_candles, active_watchlist
+
+    qualified_symbols = []
+    active_5m_map = {}
 
     for symbol in symbols:
         clean_sym = symbol.replace(".NS", "")
         try:
-            df_15m = raw_15m[symbol].dropna(subset=['Close'])
             df_5m = raw_5m[symbol].dropna(subset=['Close'])
-            df_1m = raw_1m[symbol].dropna(subset=['Close'])
-            if df_15m.empty or df_5m.empty or df_1m.empty:
+            if df_5m.empty:
+                continue
+
+            high_move, day_range_pct = is_high_movement_stock(df_5m)
+            # Also keep stocks already in entry_list so their live price & trailing SL keep updating
+            in_entry = any(x["Stock"] == clean_sym for x in st.session_state.entry_list)
+
+            if high_move or in_entry:
+                qualified_symbols.append(symbol)
+                active_5m_map[symbol] = (df_5m, day_range_pct, high_move)
+        except Exception:
+            continue
+
+    if not qualified_symbols:
+        return new_signals, latest_candles, active_watchlist
+
+    try:
+        # Step 2: Download 15m and 1m data ONLY for the active high-movement F&O stocks (Super Fast)
+        raw_15m = yf.download(qualified_symbols, period="5d", interval="15m", group_by="ticker", progress=False, threads=True)
+        raw_1m = yf.download(qualified_symbols, period="2d", interval="1m", group_by="ticker", progress=False, threads=True)
+    except Exception:
+        return new_signals, latest_candles, active_watchlist
+
+    for symbol in qualified_symbols:
+        clean_sym = symbol.replace(".NS", "")
+        try:
+            df_5m, day_range_pct, high_move = active_5m_map[symbol]
+            df_15m = raw_15m[symbol].dropna(subset=['Close']) if len(qualified_symbols) > 1 else raw_15m.dropna(subset=['Close'])
+            df_1m = raw_1m[symbol].dropna(subset=['Close']) if len(qualified_symbols) > 1 else raw_1m.dropna(subset=['Close'])
+
+            if df_15m.empty or df_1m.empty:
                 continue
 
             df_1m_ind = calculate_indicators(df_1m)
             live_tick = df_1m_ind.iloc[-1]
             latest_candles[clean_sym] = live_tick
 
-            high_move, day_range_pct = is_high_movement_stock(df_5m)
-            if not high_move:
-                continue
-
-            active_watchlist.append({
-                "Stock": clean_sym,
-                "Current Price": round(float(live_tick['Close']), 2),
-                "Day Move %": day_range_pct
-            })
+            if high_move:
+                active_watchlist.append({
+                    "Stock": clean_sym,
+                    "Current Price": round(float(live_tick['Close']), 2),
+                    "Day Move %": day_range_pct
+                })
 
             direction, box_edge, app_score = check_15m_and_5m_setup(df_15m, df_5m, allow_buy, allow_sell)
             if direction is None:
@@ -331,11 +370,10 @@ def scan_all_nifty50_batch(symbols, allow_buy, allow_sell):
             entry_confirmed, _, sl_price, target_price = check_1m_retest_entry(df_1m, direction, box_edge)
             pcr_ok, pcr_val = check_nse_option_chain(clean_sym, direction)
 
-            # Add extra +5% score when Option Chain PCR confirms institutional buildup
             if pcr_ok:
                 app_score = min(app_score + 5, 98)
 
-            # Strictly allow ONLY signals with App Score >= 90%
+            # Strictly 90% and above score filter
             if entry_confirmed and pcr_ok and app_score >= 90:
                 closed_1m = df_1m_ind.iloc[-2]
                 sig_price = round(float(closed_1m['Close']), 2)
@@ -367,6 +405,7 @@ def scan_all_nifty50_batch(symbols, allow_buy, allow_sell):
 
     active_watchlist = sorted(active_watchlist, key=lambda x: x["Day Move %"], reverse=True)
     return new_signals, latest_candles, active_watchlist
+
 # ==========================================
 # 7. SMART TRAILING SL/TARGET & EXIT MANAGER
 # ==========================================

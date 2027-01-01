@@ -93,7 +93,7 @@ def get_global_and_nifty_filter():
     allow_sell = bear_points >= bull_points
     return allow_buy, allow_sell, metrics
 # ==========================================
-# 3. OPTION CHAIN CHECKER & TECHNICAL INDICATORS
+# 3. OPTION CHAIN CHECKER & ADVANCED INDICATORS (VWAP + RSI)
 # ==========================================
 def check_nse_option_chain(symbol_clean, direction):
     try:
@@ -112,9 +112,9 @@ def check_nse_option_chain(symbol_clean, direction):
             tot_ce_oi = data['filtered']['CE']['totOI']
             pcr = tot_pe_oi / tot_ce_oi if tot_ce_oi > 0 else 1.0
             if direction == "BUY":
-                return pcr >= 0.85
+                return pcr >= 0.90
             elif direction == "SELL":
-                return pcr <= 1.15
+                return pcr <= 1.10
     except Exception:
         return True
     return True
@@ -125,10 +125,26 @@ def calculate_indicators(df):
     df['EMA_200'] = df['Close'].ewm(span=200, adjust=False).mean()
     df['VOL_MA20'] = df['Volume'].rolling(20).mean()
 
+    # Intraday VWAP Calculation (Reset daily)
+    typical_price = (df['High'] + df['Low'] + df['Close']) / 3.0
+    df['Date_Only'] = df.index.date
+    df['Cum_Vol'] = df.groupby('Date_Only')['Volume'].cumsum()
+    df['Cum_TP_Vol'] = (typical_price * df['Volume']).groupby(df['Date_Only']).cumsum()
+    df['VWAP'] = df['Cum_TP_Vol'] / df['Cum_Vol'].replace(0, np.nan)
+
+    # RSI (14) for Momentum Confirmation
+    delta = df['Close'].diff()
+    gain = delta.clip(lower=0).rolling(14).mean()
+    loss = (-delta.clip(upper=0)).rolling(14).mean()
+    rs = gain / loss.replace(0, np.nan)
+    df['RSI_14'] = 100 - (100 / (1 + rs))
+
+    # OBV & OBV 20 EMA
     direction = np.sign(df['Close'].diff()).fillna(0)
     df['OBV'] = (direction * df['Volume']).cumsum()
     df['OBV_EMA20'] = df['OBV'].ewm(span=20, adjust=False).mean()
 
+    # Chaikin Money Flow (CMF 20)
     mf_multiplier = ((df['Close'] - df['Low']) - (df['High'] - df['Close'])) / (df['High'] - df['Low']).replace(0, np.nan)
     mf_volume = mf_multiplier.fillna(0) * df['Volume']
     df['CMF_20'] = mf_volume.rolling(20).sum() / df['Volume'].rolling(20).sum()
@@ -170,7 +186,7 @@ def check_5m_setup(df_5m, allow_buy, allow_sell):
 
     return None, None
 # ==========================================
-# 5. 1-MINUTE CHART EMA 9 PULLBACK & RETEST ENTRY
+# 5. HIGH-ACCURACY 1-MINUTE RETEST & MOMENTUM ENTRY
 # ==========================================
 def check_1m_retest_entry(df_1m, direction, breakout_level):
     if len(df_1m) < 205:
@@ -178,27 +194,29 @@ def check_1m_retest_entry(df_1m, direction, breakout_level):
 
     df_1m = calculate_indicators(df_1m)
     live_tick = df_1m.iloc[-1]
-    curr = df_1m.iloc[-2]
-    pullback = df_1m.iloc[-3]
-    recent_high = df_1m['High'].iloc[-8:-2].max()
-    recent_low = df_1m['Low'].iloc[-8:-2].min()
+    curr = df_1m.iloc[-2]       # Just closed reversal candle
+    pullback = df_1m.iloc[-3]   # Previous pullback candle
 
     if direction == "BUY":
-        not_at_top = curr['Close'] < recent_high
+        # Must be above VWAP, above 1m 200 EMA, and strong RSI momentum (> 55)
+        trend_strong = (curr['Close'] > curr['VWAP']) and (curr['Close'] > curr['EMA_200']) and (curr['RSI_14'] >= 55)
         touched_support = (pullback['Low'] <= pullback['EMA_9'] * 1.0015) or (curr['Low'] <= curr['EMA_9'] * 1.0015)
-        held_support = (curr['Close'] > curr['EMA_9']) and (curr['Close'] >= breakout_level * 0.998)
-        green_reversal = curr['Close'] > curr['Open']
+        held_support = (curr['Close'] > curr['EMA_9']) and (curr['Close'] >= breakout_level * 0.9985)
+        # Reversal candle must be green AND break above the pullback candle's high
+        strong_reversal = (curr['Close'] > curr['Open']) and (curr['Close'] > pullback['High'])
 
-        if not_at_top and touched_support and held_support and green_reversal:
+        if trend_strong and touched_support and held_support and strong_reversal:
             return True, live_tick
 
     elif direction == "SELL":
-        not_at_bottom = curr['Close'] > recent_low
+        # Must be below VWAP, below 1m 200 EMA, and weak RSI momentum (< 45)
+        trend_weak = (curr['Close'] < curr['VWAP']) and (curr['Close'] < curr['EMA_200']) and (curr['RSI_14'] <= 45)
         touched_resistance = (pullback['High'] >= pullback['EMA_9'] * 0.9985) or (curr['High'] >= curr['EMA_9'] * 0.9985)
-        held_resistance = (curr['Close'] < curr['EMA_9']) and (curr['Close'] <= breakout_level * 1.002)
-        red_reversal = curr['Close'] < curr['Open']
+        held_resistance = (curr['Close'] < curr['EMA_9']) and (curr['Close'] <= breakout_level * 1.0015)
+        # Reversal candle must be red AND break below the pullback candle's low
+        strong_reversal = (curr['Close'] < curr['Open']) and (curr['Close'] < pullback['Low'])
 
-        if not_at_bottom and touched_resistance and held_resistance and red_reversal:
+        if trend_weak and touched_resistance and held_resistance and strong_reversal:
             return True, live_tick
 
     return False, live_tick

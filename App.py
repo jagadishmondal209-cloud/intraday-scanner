@@ -27,10 +27,10 @@ NIFTY_50_STOCKS = [
     "TATAMOTORS.NS", "TATASTEEL.NS", "TECHM.NS", "TITAN.NS", "TRENT.NS", "WIPRO.NS"
 ]
 # ==========================================
-# 2. MACRO, VIX & NIFTY 50 FAKE-CHECK FILTER
+# 2. MACRO (CRUDE + DXY + USDINR + BOND + VIX) & NIFTY 50 FILTER
 # ==========================================
 def get_global_and_nifty_filter():
-    metrics = {"Nifty_Chg": 0.0, "VIX_Chg": 0.0, "Crude_Chg": 0.0, "INR_Chg": 0.0, "US10Y_Chg": 0.0}
+    metrics = {"Nifty_Chg": 0.0, "VIX_Chg": 0.0, "Crude_Chg": 0.0, "DXY_Chg": 0.0, "INR_Chg": 0.0, "US10Y_Chg": 0.0}
     bull_points = 0
     bear_points = 0
 
@@ -50,42 +50,39 @@ def get_global_and_nifty_filter():
         if isinstance(nifty_df.columns, pd.MultiIndex):
             nifty_df.columns = nifty_df.columns.get_level_values(0)
         if len(nifty_df) >= 10:
-            nifty_ema20 = nifty_df['Close'].ewm(span=20, adjust=False).mean().iloc[-1]
+            nifty_ema21 = nifty_df['Close'].ewm(span=21, adjust=False).mean().iloc[-1]
             nifty_curr = float(nifty_df['Close'].iloc[-1])
             nifty_prev = float(nifty_df['Close'].iloc[-2])
             metrics["Nifty_Chg"] = round(((nifty_curr - nifty_prev) / nifty_prev) * 100, 2)
-            if nifty_curr > nifty_ema20:
+            if nifty_curr > nifty_ema21:
                 bull_points += 2
             else:
                 bear_points += 2
 
         vix_chg = get_pct_change("^INDIAVIX")
         metrics["VIX_Chg"] = vix_chg
-        if vix_chg < 0:
-            bull_points += 1
-        elif vix_chg > 2.0:
-            bear_points += 1
+        if vix_chg < 0: bull_points += 1
+        elif vix_chg > 2.0: bear_points += 1
 
         crude_chg = get_pct_change("CL=F")
         metrics["Crude_Chg"] = crude_chg
-        if crude_chg < 0:
-            bull_points += 1
-        elif crude_chg > 1.2:
-            bear_points += 1
+        if crude_chg < 0: bull_points += 1
+        elif crude_chg > 1.2: bear_points += 1
+
+        dxy_chg = get_pct_change("DX-Y.NYB")
+        metrics["DXY_Chg"] = dxy_chg
+        if dxy_chg < 0: bull_points += 1
+        elif dxy_chg > 0.3: bear_points += 1
 
         inr_chg = get_pct_change("INR=X")
         metrics["INR_Chg"] = inr_chg
-        if inr_chg < 0:
-            bull_points += 1
-        elif inr_chg > 0.25:
-            bear_points += 1
+        if inr_chg < 0: bull_points += 1
+        elif inr_chg > 0.25: bear_points += 1
 
         us10y_chg = get_pct_change("^TNX")
         metrics["US10Y_Chg"] = us10y_chg
-        if us10y_chg < 0:
-            bull_points += 1
-        elif us10y_chg > 1.2:
-            bear_points += 1
+        if us10y_chg < 0: bull_points += 1
+        elif us10y_chg > 1.2: bear_points += 1
     except Exception:
         pass
 
@@ -93,7 +90,7 @@ def get_global_and_nifty_filter():
     allow_sell = bear_points >= bull_points
     return allow_buy, allow_sell, metrics
 # ==========================================
-# 3. OPTION CHAIN CHECKER & ADVANCED INDICATORS (VWAP + RSI)
+# 3. OPTION CHAIN PCR & MULTI-EMA INDICATORS
 # ==========================================
 def check_nse_option_chain(symbol_clean, direction):
     try:
@@ -112,83 +109,100 @@ def check_nse_option_chain(symbol_clean, direction):
             tot_ce_oi = data['filtered']['CE']['totOI']
             pcr = tot_pe_oi / tot_ce_oi if tot_ce_oi > 0 else 1.0
             if direction == "BUY":
-                return pcr >= 0.90
+                return pcr >= 1.05, round(pcr, 2)
             elif direction == "SELL":
-                return pcr <= 1.10
+                return pcr <= 0.95, round(pcr, 2)
     except Exception:
-        return True
-    return True
+        return True, 1.0
+    return True, 1.0
 
 def calculate_indicators(df):
     df = df.copy()
+    df['EMA_5'] = df['Close'].ewm(span=5, adjust=False).mean()
     df['EMA_9'] = df['Close'].ewm(span=9, adjust=False).mean()
+    df['EMA_20'] = df['Close'].ewm(span=20, adjust=False).mean()
+    df['EMA_21'] = df['Close'].ewm(span=21, adjust=False).mean()
     df['EMA_200'] = df['Close'].ewm(span=200, adjust=False).mean()
     df['VOL_MA20'] = df['Volume'].rolling(20).mean()
 
-    # Intraday VWAP Calculation (Reset daily)
     typical_price = (df['High'] + df['Low'] + df['Close']) / 3.0
     df['Date_Only'] = df.index.date
     df['Cum_Vol'] = df.groupby('Date_Only')['Volume'].cumsum()
     df['Cum_TP_Vol'] = (typical_price * df['Volume']).groupby(df['Date_Only']).cumsum()
     df['VWAP'] = df['Cum_TP_Vol'] / df['Cum_Vol'].replace(0, np.nan)
 
-    # RSI (14) for Momentum Confirmation
     delta = df['Close'].diff()
     gain = delta.clip(lower=0).rolling(14).mean()
     loss = (-delta.clip(upper=0)).rolling(14).mean()
     rs = gain / loss.replace(0, np.nan)
     df['RSI_14'] = 100 - (100 / (1 + rs))
 
-    # OBV & OBV 20 EMA
     direction = np.sign(df['Close'].diff()).fillna(0)
     df['OBV'] = (direction * df['Volume']).cumsum()
     df['OBV_EMA20'] = df['OBV'].ewm(span=20, adjust=False).mean()
 
-    # Chaikin Money Flow (CMF 20)
     mf_multiplier = ((df['Close'] - df['Low']) - (df['High'] - df['Close'])) / (df['High'] - df['Low']).replace(0, np.nan)
     mf_volume = mf_multiplier.fillna(0) * df['Volume']
     df['CMF_20'] = mf_volume.rolling(20).sum() / df['Volume'].rolling(20).sum()
     return df
 # ==========================================
-# 4. 5-MINUTE CHART BREAKOUT & FAKE TRAP FILTER
+# 4. 15M TREND + 5M CONSOLIDATION BOX BREAKOUT & APP SCORE
 # ==========================================
-def check_5m_setup(df_5m, allow_buy, allow_sell):
-    if len(df_5m) < 205:
-        return None, None
+def check_15m_and_5m_setup(df_15m, df_5m, allow_buy, allow_sell):
+    if len(df_15m) < 25 or len(df_5m) < 205:
+        return None, None, 0
 
+    df_15m = calculate_indicators(df_15m)
     df_5m = calculate_indicators(df_5m)
+
+    c15 = df_15m.iloc[-1]
+    trend_15m_bull = c15['Close'] > c15['EMA_21']
+    trend_15m_bear = c15['Close'] < c15['EMA_21']
+
     for offset in range(2, 5):
         c = df_5m.iloc[-offset]
-        prev = df_5m.iloc[-(offset + 1)]
+        box_window = df_5m.iloc[-(offset + 5):-offset]
+        box_high = float(box_window['High'].max())
+        box_low = float(box_window['Low'].min())
+
         body = abs(c['Close'] - c['Open'])
         if body == 0:
             continue
 
-        vol_ok = c['Volume'] >= (c['VOL_MA20'] * 1.5)
+        vol_ratio = c['Volume'] / max(c['VOL_MA20'], 1)
+        vol_ok = vol_ratio >= 1.5
 
-        # 5m BUY Breakout (Solid green candle, small upper wick, 1.5x+ volume, above 200 EMA)
+        # BUY: 15m Bullish + 5m Box Breakout + Above 20 EMA, 200 EMA & VWAP + Solid Green Candle
         upper_wick = c['High'] - c['Close']
-        is_solid_green = (c['Close'] > c['Open']) and (upper_wick <= body * 0.45)
-        crossed_up = (prev['Close'] <= prev['EMA_200'] and c['Close'] > c['EMA_200']) or (c['Close'] > df_5m['High'].iloc[-(offset + 6):-offset].max())
+        is_solid_green = (c['Close'] > c['Open']) and (upper_wick <= body * 0.35)
+        box_break_up = (c['Close'] > box_high) and (c['Close'] > c['EMA_20']) and (c['Close'] > c['EMA_200']) and (c['Close'] > c['VWAP'])
 
-        if allow_buy and is_solid_green and vol_ok and crossed_up:
-            if c['Close'] > c['EMA_200'] and c['OBV'] > c['OBV_EMA20'] and c['CMF_20'] > 0:
-                return "BUY", round(float(c['Close']), 2)
+        if allow_buy and trend_15m_bull and is_solid_green and vol_ok and box_break_up:
+            if c['OBV'] > c['OBV_EMA20'] and c['CMF_20'] > 0:
+                score = 65
+                if vol_ratio >= 2.0: score += 10
+                if c['CMF_20'] > 0.10: score += 5
+                if upper_wick <= body * 0.15: score += 5
+                return "BUY", round(box_high, 2), min(score, 85)
 
-        # 5m SELL Breakdown (Solid red candle, small lower wick, 1.5x+ volume, below 200 EMA)
+        # SELL: 15m Bearish + 5m Box Breakdown + Below 20 EMA, 200 EMA & VWAP + Solid Red Candle
         lower_wick = c['Close'] - c['Low']
-        is_solid_red = (c['Close'] < c['Open']) and (lower_wick <= body * 0.45)
-        crossed_down = (prev['Close'] >= prev['EMA_200'] and c['Close'] < c['EMA_200']) or (c['Close'] < df_5m['Low'].iloc[-(offset + 6):-offset].min())
+        is_solid_red = (c['Close'] < c['Open']) and (lower_wick <= body * 0.35)
+        box_break_down = (c['Close'] < box_low) and (c['Close'] < c['EMA_20']) and (c['Close'] < c['EMA_200']) and (c['Close'] < c['VWAP'])
 
-        if allow_sell and is_solid_red and vol_ok and crossed_down:
-            if c['Close'] < c['EMA_200'] and c['OBV'] < c['OBV_EMA20'] and c['CMF_20'] < 0:
-                return "SELL", round(float(c['Close']), 2)
+        if allow_sell and trend_15m_bear and is_solid_red and vol_ok and box_break_down:
+            if c['OBV'] < c['OBV_EMA20'] and c['CMF_20'] < 0:
+                score = 65
+                if vol_ratio >= 2.0: score += 10
+                if c['CMF_20'] < -0.10: score += 5
+                if lower_wick <= body * 0.15: score += 5
+                return "SELL", round(box_low, 2), min(score, 85)
 
-    return None, None
+    return None, None, 0
 # ==========================================
-# 5. 1-MINUTE RETEST ENTRY WITH EXACT SL & TARGET
+# 5. 1-MIN PULLBACK TO EMA 5 / BOX EDGE RETEST (NO CHASING)
 # ==========================================
-def check_1m_retest_entry(df_1m, direction, breakout_level):
+def check_1m_retest_entry(df_1m, direction, box_edge):
     if len(df_1m) < 205:
         return False, None, None, None
 
@@ -197,39 +211,42 @@ def check_1m_retest_entry(df_1m, direction, breakout_level):
     curr = df_1m.iloc[-2]
     pullback = df_1m.iloc[-3]
 
+    # Avoid chasing if price is already > 0.6% away from 20 EMA
+    dist_from_ema20 = abs(curr['Close'] - curr['EMA_20']) / curr['EMA_20']
+    if dist_from_ema20 > 0.006:
+        return False, live_tick, None, None
+
     if direction == "BUY":
-        trend_strong = (curr['Close'] > curr['VWAP']) and (curr['Close'] > curr['EMA_200']) and (curr['RSI_14'] >= 55)
-        touched_support = (pullback['Low'] <= pullback['EMA_9'] * 1.0015) or (curr['Low'] <= curr['EMA_9'] * 1.0015)
-        held_support = (curr['Close'] > curr['EMA_9']) and (curr['Close'] >= breakout_level * 0.9985)
+        triple_sync_bull = (curr['Close'] > curr['VWAP']) and (curr['Close'] > curr['EMA_200']) and (curr['RSI_14'] >= 55)
+        touched_ema5_or_box = (pullback['Low'] <= pullback['EMA_5'] * 1.001) or (pullback['Low'] <= box_edge * 1.0015)
+        held_support = (curr['Close'] > curr['EMA_5']) and (curr['Close'] >= box_edge * 0.9985)
         strong_reversal = (curr['Close'] > curr['Open']) and (curr['Close'] > pullback['High'])
 
-        if trend_strong and touched_support and held_support and strong_reversal:
+        if triple_sync_bull and touched_ema5_or_box and held_support and strong_reversal:
             entry_price = float(curr['Close'])
-            swing_low = min(float(pullback['Low']), float(curr['Low']), float(curr['EMA_9']))
-            sl_price = round(swing_low * 0.9992, 2)
-            risk = max(entry_price - sl_price, entry_price * 0.0025) # Minimum 0.25% safe risk buffer
+            swing_low = min(float(pullback['Low']), float(curr['Low']), box_edge)
+            risk = max(entry_price - (swing_low * 0.9992), entry_price * 0.005) # 0.5% minimum SL buffer per guide
             sl_price = round(entry_price - risk, 2)
             target_price = round(entry_price + (risk * 2.0), 2)
             return True, live_tick, sl_price, target_price
 
     elif direction == "SELL":
-        trend_weak = (curr['Close'] < curr['VWAP']) and (curr['Close'] < curr['EMA_200']) and (curr['RSI_14'] <= 45)
-        touched_resistance = (pullback['High'] >= pullback['EMA_9'] * 0.9985) or (curr['High'] >= curr['EMA_9'] * 0.9985)
-        held_resistance = (curr['Close'] < curr['EMA_9']) and (curr['Close'] <= breakout_level * 1.0015)
+        triple_sync_bear = (curr['Close'] < curr['VWAP']) and (curr['Close'] < curr['EMA_200']) and (curr['RSI_14'] <= 45)
+        touched_ema5_or_box = (pullback['High'] >= pullback['EMA_5'] * 0.999) or (pullback['High'] >= box_edge * 0.9985)
+        held_resistance = (curr['Close'] < curr['EMA_5']) and (curr['Close'] <= box_edge * 1.0015)
         strong_reversal = (curr['Close'] < curr['Open']) and (curr['Close'] < pullback['Low'])
 
-        if trend_weak and touched_resistance and held_resistance and strong_reversal:
+        if triple_sync_bear and touched_ema5_or_box and held_resistance and strong_reversal:
             entry_price = float(curr['Close'])
-            swing_high = max(float(pullback['High']), float(curr['High']), float(curr['EMA_9']))
-            sl_price = round(swing_high * 1.0008, 2)
-            risk = max(sl_price - entry_price, entry_price * 0.0025)
+            swing_high = max(float(pullback['High']), float(curr['High']), box_edge)
+            risk = max((swing_high * 1.0008) - entry_price, entry_price * 0.005)
             sl_price = round(entry_price + risk, 2)
             target_price = round(entry_price - (risk * 2.0), 2)
             return True, live_tick, sl_price, target_price
 
     return False, live_tick, None, None
 # ==========================================
-# 6. AUTO HIGH-MOVEMENT FILTER + FAST BATCH SCANNER
+# 6. TRIPLE SYNC (15M + 5M + 1M) BATCH SCANNER
 # ==========================================
 def is_high_movement_stock(df_5m):
     today_date = df_5m.index[-1].date()
@@ -245,7 +262,7 @@ def is_high_movement_stock(df_5m):
     day_range_pct = round(((day_high - day_low) / day_low) * 100, 2)
     recent_vol = float(today_df['Volume'].tail(3).mean())
     avg_vol = float(df_5m['Volume'].tail(50).mean())
-    vol_active = recent_vol >= (avg_vol * 0.9)
+    vol_active = recent_vol >= (avg_vol * 1.0)
 
     return (day_range_pct >= 1.0 and vol_active), day_range_pct
 
@@ -255,6 +272,7 @@ def scan_all_nifty50_batch(symbols, allow_buy, allow_sell):
     active_watchlist = []
 
     try:
+        raw_15m = yf.download(symbols, period="5d", interval="15m", group_by="ticker", progress=False, threads=True)
         raw_5m = yf.download(symbols, period="5d", interval="5m", group_by="ticker", progress=False, threads=True)
         raw_1m = yf.download(symbols, period="2d", interval="1m", group_by="ticker", progress=False, threads=True)
     except Exception:
@@ -263,9 +281,10 @@ def scan_all_nifty50_batch(symbols, allow_buy, allow_sell):
     for symbol in symbols:
         clean_sym = symbol.replace(".NS", "")
         try:
+            df_15m = raw_15m[symbol].dropna(subset=['Close'])
             df_5m = raw_5m[symbol].dropna(subset=['Close'])
             df_1m = raw_1m[symbol].dropna(subset=['Close'])
-            if df_5m.empty or df_1m.empty:
+            if df_15m.empty or df_5m.empty or df_1m.empty:
                 continue
 
             df_1m_ind = calculate_indicators(df_1m)
@@ -282,12 +301,14 @@ def scan_all_nifty50_batch(symbols, allow_buy, allow_sell):
                 "Day Move %": day_range_pct
             })
 
-            direction, breakout_level = check_5m_setup(df_5m, allow_buy, allow_sell)
-            if direction is None:
+            direction, box_edge, app_score = check_15m_and_5m_setup(df_15m, df_5m, allow_buy, allow_sell)
+            if direction is None or app_score < 65:
                 continue
 
-            entry_confirmed, _, sl_price, target_price = check_1m_retest_entry(df_1m, direction, breakout_level)
-            if entry_confirmed and check_nse_option_chain(clean_sym, direction):
+            entry_confirmed, _, sl_price, target_price = check_1m_retest_entry(df_1m, direction, box_edge)
+            pcr_ok, pcr_val = check_nse_option_chain(clean_sym, direction)
+
+            if entry_confirmed and pcr_ok:
                 closed_1m = df_1m_ind.iloc[-2]
                 sig_price = round(float(closed_1m['Close']), 2)
                 curr_price = round(float(live_tick['Close']), 2)
@@ -303,7 +324,7 @@ def scan_all_nifty50_batch(symbols, allow_buy, allow_sell):
                 new_signals.append({
                     "Stock": clean_sym,
                     "Signal": direction,
-                    "Day Move %": day_range_pct,
+                    "App Score": f"{app_score}%",
                     "Signal Time": candle_ts.strftime("%I:%M %p"),
                     "Signal Price": sig_price,
                     "Current Price": curr_price,
@@ -398,7 +419,7 @@ def update_entry_and_exit_lists(latest_candles_map, now_ist):
         updated_entries.append(item)
     st.session_state.entry_list = updated_entries
 # ==========================================
-# 8. 15-SECOND AUTO-SCANNER & DASHBOARD UI
+# 8. 15-SECOND AUTO-SCANNER & MASTER DASHBOARD UI
 # ==========================================
 if "entry_list" not in st.session_state:
     st.session_state.entry_list = []
@@ -418,25 +439,26 @@ def run_nifty50_scanner():
         st.session_state.last_date = today_str
 
     current_minutes = now_ist.hour * 60 + now_ist.minute
-    market_open = (9 * 60 + 25) <= current_minutes <= (14 * 60 + 30)
+    market_open = (9 * 60 + 30) <= current_minutes <= (14 * 60 + 30)
 
     allow_buy, allow_sell, macro = get_global_and_nifty_filter()
 
-    c1, c2, c3, c4, c5 = st.columns(5)
+    c1, c2, c3, c4, c5, c6 = st.columns(6)
     c1.metric("Nifty 50", f"{macro['Nifty_Chg']}%")
     c2.metric("India VIX", f"{macro['VIX_Chg']}%")
     c3.metric("Crude Oil", f"{macro['Crude_Chg']}%")
-    c4.metric("USD / INR", f"{macro['INR_Chg']}%")
-    c5.metric("US 10Y Bond", f"{macro['US10Y_Chg']}%")
+    c4.metric("DXY Index", f"{macro['DXY_Chg']}%")
+    c5.metric("USD / INR", f"{macro['INR_Chg']}%")
+    c6.metric("US 10Y Bond", f"{macro['US10Y_Chg']}%")
 
-    st.caption(f"🕒 Time: {now_ist.strftime('%I:%M:%S %p IST')} | Auto-Scan: Every 15s (9:25 AM - 2:30 PM) | Buy Filter: {'✅ ON' if allow_buy else '🚫 BLOCKED'} | Sell Filter: {'✅ ON' if allow_sell else '🚫 BLOCKED'}")
+    st.caption(f"🕒 Time: {now_ist.strftime('%I:%M:%S %p IST')} | Triple Sync (15m+5m+1m) | Buy: {'✅ ON' if allow_buy else '🚫 BLOCKED'} | Sell: {'✅ ON' if allow_sell else '🚫 BLOCKED'}")
     st.divider()
 
     if not market_open:
-        st.warning("⏰ স্ক্যানিং সময় এখন বন্ধ (সময়: সকাল ৯:২৫ AM থেকে দুপুর ২:৩০ PM)। নির্ধারিত সময়ে প্রতি ১৫ সেকেন্ডে অটো-স্ক্যানিং এবং Entry/Exit লিস্ট আপডেট হবে।")
+        st.warning("⏰ স্ক্যানিং সময় এখন বন্ধ (নিরাপদ ট্রেডিং সময়: সকাল ৯:৩০ AM থেকে দুপুর ২:৩০ PM)।")
         return
 
-    with st.spinner("⚡ Scanning Nifty 50 (High-Movement Filter + 5m Breakout + 1m Retest)..."):
+    with st.spinner("⚡ Scanning Triple Sync (15m Trend + 5m Box Breakout + 1m EMA 5 Retest)..."):
         detected_now, latest_candles, active_watchlist = scan_all_nifty50_batch(NIFTY_50_STOCKS, allow_buy, allow_sell)
 
     for signal_data in detected_now:
@@ -455,27 +477,27 @@ def run_nifty50_scanner():
 
     with st.expander(f"🔍 Active High-Movement Stocks Under Scan ({len(active_watchlist)} Stocks)", expanded=True):
         if active_watchlist:
-            st.dataframe(pd.DataFrame(active_watchlist), use_container_width=True, height=200)
+            st.dataframe(pd.DataFrame(active_watchlist), use_container_width=True, height=180)
         else:
             st.info("No Nifty 50 stock has crossed the 1.0% intraday movement threshold yet.")
 
     st.divider()
 
-    st.subheader("🟢 ENTRY LIST (Live Trailing SL & Target)")
+    st.subheader("🟢 ENTRY LIST (Triple Sync + App Score >= 65% + Trailing SL/Target)")
     if st.session_state.entry_list:
         df_entry = pd.DataFrame(st.session_state.entry_list)
         desired_cols = [
-            "Stock", "Signal", "Signal Time", "Signal Price", "Current Price",
+            "Stock", "Signal", "App Score", "Signal Time", "Signal Price", "Current Price",
             "Stop Loss", "Target", "Trailing SL", "Trailing Target", "Change %"
         ]
         available_cols = [c for c in desired_cols if c in df_entry.columns]
         st.dataframe(df_entry[available_cols], use_container_width=True)
     else:
-        st.info("Scanning active stocks every 15s... Waiting for 5m solid breakout + 1m EMA 9 pullback entry.")
+        st.info("Scanning every 15s... Waiting for 15m Trend + 5m Solid Box Breakout + 1m EMA 5 Pullback.")
 
     st.divider()
 
-    st.subheader("🔴 EXIT LIST (Trailing SL Hit or 200 EMA + OBV/CMF Reversal)")
+    st.subheader("🔴 EXIT LIST (Trailing SL Hit or Reversal)")
     if st.session_state.exit_list:
         df_exit = pd.DataFrame(st.session_state.exit_list)
         st.dataframe(df_exit, use_container_width=True)

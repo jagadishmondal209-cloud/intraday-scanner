@@ -321,9 +321,8 @@ def run_nifty50_scanner():
         st.session_state.exit_list = []
         st.session_state.last_date = today_str
 
-        current_minutes = now_ist.hour * 60 + now_ist.minute
+    current_minutes = now_ist.hour * 60 + now_ist.minute
     market_open = (9 * 60 + 25) <= current_minutes <= (14 * 60 + 30)
-
     allow_buy, allow_sell, macro = get_global_and_nifty_filter()
 
     c1, c2, c3, c4, c5 = st.columns(5)

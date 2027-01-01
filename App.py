@@ -231,7 +231,7 @@ def check_15m_and_5m_setup(df_15m, df_5m, allow_buy, allow_sell):
 
     return None, None, 0
 # ==========================================
-# 5. 1-MINUTE SUPPORT/RESISTANCE BASED STOP LOSS & ENTRY
+# 5. 1-MINUTE SUPPORT/RESISTANCE SL & OBV/CMF ENTRY CONFIRMATION
 # ==========================================
 def check_1m_retest_entry(df_1m, direction, box_edge):
     if len(df_1m) < 205:
@@ -239,8 +239,8 @@ def check_1m_retest_entry(df_1m, direction, box_edge):
 
     df_1m = calculate_indicators(df_1m)
     live_tick = df_1m.iloc[-1]
-    curr = df_1m.iloc[-2]
-    pullback = df_1m.iloc[-3]
+    curr = df_1m.iloc[-2]       # Exact 1-minute signal candle (just closed)
+    pullback = df_1m.iloc[-3]   # Previous pullback candle
 
     # Recent 1-minute swing support/resistance zone (last 10 candles)
     recent_1m_window = df_1m.iloc[-12:-1]
@@ -248,14 +248,15 @@ def check_1m_retest_entry(df_1m, direction, box_edge):
     swing_resistance_1m = float(recent_1m_window['High'].max())
 
     if direction == "BUY":
+        # Check OBV > 20 EMA and CMF > 0 on the exact 1-minute entry candle as well
+        obv_cmf_bull = (curr['OBV'] > curr['OBV_EMA20']) and (curr['CMF_20'] > 0)
         triple_sync_bull = (curr['Close'] > curr['VWAP']) and (curr['Close'] > curr['EMA_200']) and (curr['RSI_14'] >= 56)
         touched_support = (pullback['Low'] <= pullback['EMA_5'] * 1.0012) or (pullback['Low'] <= pullback['EMA_9'] * 1.0012)
         held_support = (curr['Close'] > curr['EMA_5']) and (curr['Close'] >= box_edge * 0.9985)
         strong_reversal = (curr['Close'] > curr['Open']) and (curr['Close'] > pullback['High'])
 
-        if triple_sync_bull and touched_support and held_support and strong_reversal:
+        if obv_cmf_bull and triple_sync_bull and touched_support and held_support and strong_reversal:
             entry_price = float(curr['Close'])
-            # Stop Loss placed precisely below 1-minute Swing Support & 20 EMA
             support_level = min(swing_support_1m, float(curr['EMA_20']))
             sl_price = round(support_level * 0.9993, 2)
             risk = max(entry_price - sl_price, entry_price * 0.0035)
@@ -264,14 +265,15 @@ def check_1m_retest_entry(df_1m, direction, box_edge):
             return True, live_tick, sl_price, target_price
 
     elif direction == "SELL":
+        # Check OBV < 20 EMA and CMF < 0 on the exact 1-minute entry candle as well
+        obv_cmf_bear = (curr['OBV'] < curr['OBV_EMA20']) and (curr['CMF_20'] < 0)
         triple_sync_bear = (curr['Close'] < curr['VWAP']) and (curr['Close'] < curr['EMA_200']) and (curr['RSI_14'] <= 44)
         touched_resistance = (pullback['High'] >= pullback['EMA_5'] * 0.9988) or (pullback['High'] >= pullback['EMA_9'] * 0.9988)
         held_resistance = (curr['Close'] < curr['EMA_5']) and (curr['Close'] <= box_edge * 1.0015)
         strong_reversal = (curr['Close'] < curr['Open']) and (curr['Close'] < pullback['Low'])
 
-        if triple_sync_bear and touched_resistance and held_resistance and strong_reversal:
+        if obv_cmf_bear and triple_sync_bear and touched_resistance and held_resistance and strong_reversal:
             entry_price = float(curr['Close'])
-            # Stop Loss placed precisely above 1-minute Swing Resistance & 20 EMA
             resistance_level = max(swing_resistance_1m, float(curr['EMA_20']))
             sl_price = round(resistance_level * 1.0007, 2)
             risk = max(sl_price - entry_price, entry_price * 0.0035)
@@ -280,6 +282,7 @@ def check_1m_retest_entry(df_1m, direction, box_edge):
             return True, live_tick, sl_price, target_price
 
     return False, live_tick, None, None
+
 # ==========================================
 # 6. ULTRA-FAST 75 F&O STOCKS SCANNER (90%+ SCORE ONLY)
 # ==========================================

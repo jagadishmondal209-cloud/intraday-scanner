@@ -321,8 +321,8 @@ def run_nifty50_scanner():
         st.session_state.exit_list = []
         st.session_state.last_date = today_str
 
-    current_minutes = now_ist.hour * 60 + now_ist.minute
-    market_open = (9 * 60 + 15) <= current_minutes <= (15 * 60 + 30)
+        current_minutes = now_ist.hour * 60 + now_ist.minute
+    market_open = (9 * 60 + 25) <= current_minutes <= (14 * 60 + 30)
 
     allow_buy, allow_sell, macro = get_global_and_nifty_filter()
 
@@ -337,7 +337,7 @@ def run_nifty50_scanner():
     st.divider()
 
     if not market_open:
-        st.warning("⏰ মার্কেট এখন বন্ধ (সময়: সকাল ৯:১৫ AM থেকে দুপুর ৩:৩০ PM)। মার্কেট খোলা থাকাকালীন প্রতি ১৫ সেকেন্ডে অটো-স্ক্যানিং এবং Entry/Exit লিস্ট আপডেট হবে।")
+        st.warning("⏰ স্ক্যানিং সময় এখন বন্ধ (সময়: সকাল ৯:২৫ AM থেকে দুপুর ২:৩০ PM)। নির্ধারিত সময়ে প্রতি ১৫ সেকেন্ডে অটো-স্ক্যানিং এবং Entry/Exit লিস্ট আপডেট হবে।")
         return
 
     with st.spinner("⚡ Scanning Nifty 50 (5m Breakout + 1m EMA 9 Retest)..."):

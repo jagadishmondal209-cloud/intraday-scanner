@@ -284,7 +284,7 @@ def check_1m_retest_entry(df_1m, direction, box_edge):
     return False, live_tick, None, None
 
 # ==========================================
-# 6. ULTRA-FAST 75 F&O STOCKS SCANNER (90%+ SCORE ONLY)
+# 6. ULTRA-FAST 75 F&O STOCKS SCANNER (85%+ SCORE & GRADE)
 # ==========================================
 def is_high_movement_stock(df_5m):
     today_date = df_5m.index[-1].date()
@@ -310,7 +310,6 @@ def scan_all_nifty50_batch(symbols, allow_buy, allow_sell):
     active_watchlist = []
 
     try:
-        # Step 1: Download 5m data first for all 75 F&O stocks to quickly filter active movers
         raw_5m = yf.download(symbols, period="5d", interval="5m", group_by="ticker", progress=False, threads=True)
     except Exception:
         return new_signals, latest_candles, active_watchlist
@@ -326,7 +325,6 @@ def scan_all_nifty50_batch(symbols, allow_buy, allow_sell):
                 continue
 
             high_move, day_range_pct = is_high_movement_stock(df_5m)
-            # Also keep stocks already in entry_list so their live price & trailing SL keep updating
             in_entry = any(x["Stock"] == clean_sym for x in st.session_state.entry_list)
 
             if high_move or in_entry:
@@ -339,7 +337,6 @@ def scan_all_nifty50_batch(symbols, allow_buy, allow_sell):
         return new_signals, latest_candles, active_watchlist
 
     try:
-        # Step 2: Download 15m and 1m data ONLY for the active high-movement F&O stocks (Super Fast)
         raw_15m = yf.download(qualified_symbols, period="5d", interval="15m", group_by="ticker", progress=False, threads=True)
         raw_1m = yf.download(qualified_symbols, period="2d", interval="1m", group_by="ticker", progress=False, threads=True)
     except Exception:
@@ -376,8 +373,9 @@ def scan_all_nifty50_batch(symbols, allow_buy, allow_sell):
             if pcr_ok:
                 app_score = min(app_score + 5, 98)
 
-            # Strictly 90% and above score filter
-            if entry_confirmed and pcr_ok and app_score >= 90:
+            # Show all 85%+ signals (90%+ direct entry, 85-89% chart verification)
+            if entry_confirmed and pcr_ok and app_score >= 85:
+                grade = "🔥 DIRECT ENTRY (90%+)" if app_score >= 90 else "👀 CHECK CHART (85-89%)"
                 closed_1m = df_1m_ind.iloc[-2]
                 sig_price = round(float(closed_1m['Close']), 2)
                 curr_price = round(float(live_tick['Close']), 2)
@@ -394,6 +392,7 @@ def scan_all_nifty50_batch(symbols, allow_buy, allow_sell):
                     "Stock": clean_sym,
                     "Signal": direction,
                     "App Score": f"{app_score}%",
+                    "Grade": grade,
                     "Signal Time": candle_ts.strftime("%I:%M %p"),
                     "Signal Price": sig_price,
                     "Current Price": curr_price,
@@ -505,7 +504,7 @@ def run_nifty50_scanner():
         st.session_state.last_date = today_str
 
     current_minutes = now_ist.hour * 60 + now_ist.minute
-    market_open = (9 * 60 + 30) <= current_minutes <= (14 * 60 + 30)
+    market_open = (9 * 60 + 25) <= current_minutes <= (14 * 60 + 30)
 
     allow_buy, allow_sell, macro = get_global_and_nifty_filter()
 
@@ -517,14 +516,14 @@ def run_nifty50_scanner():
     c5.metric("USD / INR", f"{macro['INR_Chg']}%")
     c6.metric("US 10Y Bond", f"{macro['US10Y_Chg']}%")
 
-    st.caption(f"🕒 Time: {now_ist.strftime('%I:%M:%S %p IST')} | Triple Sync (15m+5m+1m) | Buy: {'✅ ON' if allow_buy else '🚫 BLOCKED'} | Sell: {'✅ ON' if allow_sell else '🚫 BLOCKED'}")
+    st.caption(f"🕒 Time: {now_ist.strftime('%I:%M:%S %p IST')} | Auto-Scan: Every 15s (9:25 AM - 2:30 PM) | Buy: {'✅ ON' if allow_buy else '🚫 BLOCKED'} | Sell: {'✅ ON' if allow_sell else '🚫 BLOCKED'}")
     st.divider()
 
     if not market_open:
-        st.warning("⏰ স্ক্যানিং সময় এখন বন্ধ (নিরাপদ ট্রেডিং সময়: সকাল ৯:৩০ AM থেকে দুপুর ২:৩০ PM)।")
+        st.warning("⏰ স্ক্যানিং সময় এখন বন্ধ (সময়: সকাল ৯:২৫ AM থেকে দুপুর ২:৩০ PM)। নির্ধারিত সময়ে প্রতি ১৫ সেকেন্ডে অটো-স্ক্যানিং এবং Entry/Exit লিস্ট আপডেট হবে।")
         return
 
-    with st.spinner("⚡ Scanning High-Momentum Stocks (90%+ Score Filter)..."):
+    with st.spinner("⚡ Scanning Top 75 Option Stocks (85%+ Score Filter)..."):
         detected_now, latest_candles, active_watchlist = scan_all_nifty50_batch(HIGH_MOMENTUM_STOCKS, allow_buy, allow_sell)
 
     for signal_data in detected_now:
@@ -541,29 +540,29 @@ def run_nifty50_scanner():
 
     update_entry_and_exit_lists(latest_candles, now_ist)
 
-    with st.expander(f"🔍 Active High-Movement Stocks Under Scan ({len(active_watchlist)} Stocks)", expanded=True):
+    with st.expander(f"🔍 Active High-Movement Option Stocks Under Scan ({len(active_watchlist)} Stocks)", expanded=True):
         if active_watchlist:
             st.dataframe(pd.DataFrame(active_watchlist), use_container_width=True, height=180)
         else:
-            st.info("No Nifty 50 stock has crossed the 1.0% intraday movement threshold yet.")
+            st.info("No F&O stock has crossed the 1.2% intraday movement threshold yet.")
 
     st.divider()
 
-    st.subheader("🟢 ENTRY LIST (Triple Sync + App Score >= 90% + Trailing SL/Target)")
+    st.subheader("🟢 ENTRY LIST (85%+ Score + 1m Support SL + Trailing)")
     if st.session_state.entry_list:
         df_entry = pd.DataFrame(st.session_state.entry_list)
         desired_cols = [
-            "Stock", "Signal", "App Score", "Signal Time", "Signal Price", "Current Price",
-            "Stop Loss", "Target", "Trailing SL", "Trailing Target", "Change %"
+            "Stock", "Signal", "App Score", "Grade", "Signal Time", "Signal Price",
+            "Current Price", "Stop Loss", "Target", "Trailing SL", "Trailing Target", "Change %"
         ]
         available_cols = [c for c in desired_cols if c in df_entry.columns]
         st.dataframe(df_entry[available_cols], use_container_width=True)
     else:
-        st.info("Scanning every 15s... Waiting for 15m Trend + 5m Solid Box Breakout + 1m EMA 5 Pullback.")
+        st.info("Scanning active F&O stocks every 15s... Waiting for 85%+ Score setup.")
 
     st.divider()
 
-    st.subheader("🔴 EXIT LIST (Trailing SL Hit or Reversal)")
+    st.subheader("🔴 EXIT LIST (Trailing SL Hit or 200 EMA + OBV/CMF Reversal)")
     if st.session_state.exit_list:
         df_exit = pd.DataFrame(st.session_state.exit_list)
         st.dataframe(df_exit, use_container_width=True)
